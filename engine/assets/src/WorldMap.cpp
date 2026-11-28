@@ -218,6 +218,16 @@ void DecodeFortressMapPlaces(std::string_view text, WorldMapData& out) {
     });
 }
 
+void DecodeFortressScales(std::string_view text, std::vector<FortressMapPlace>& places) {
+    Lines(text, [&](const std::vector<std::string_view>& c) {
+        if (c.size() < 7 || !Number(c[0]) || Int(c[0]) != 1) return;
+        const std::string codename = Text(c[2]);
+        for (FortressMapPlace& p : places) {
+            if (p.fortress == codename) p.scale = Int(c[6]);
+        }
+    });
+}
+
 void DecodeFortressTables(std::string_view blessings, std::string_view forges, WorldMapData& out) {
     out.blessings.clear();
     out.forges.clear();
@@ -367,6 +377,7 @@ bool LoadWorldMapData(const FileSystem& fs, WorldMapData& out, std::string& erro
     if (const auto labels = fs.Read("server_dep\\silkroad\\textdata\\worldmap_localinfo.txt")) DecodeWorldMapLabels(core::DecodeTextFile(labels->Bytes()), out);
     if (const auto points = fs.Read("server_dep\\silkroad\\textdata\\refoptionalteleport.txt")) DecodeReturnPoints(core::DecodeTextFile(points->Bytes()), out);
     if (const auto forts = fs.Read("server_dep\\silkroad\\textdata\\siegefortressreward.txt")) DecodeFortressMapPlaces(core::DecodeTextFile(forts->Bytes()), out);
+    if (const auto scales = fs.Read("server_dep\\silkroad\\textdata\\siegefortress.txt")) DecodeFortressScales(core::DecodeTextFile(scales->Bytes()), out.fortresses);
     const auto bless = fs.Read("server_dep\\silkroad\\textdata\\refsiegeblessbuff.txt");
     const auto forge = fs.Read("server_dep\\silkroad\\textdata\\siegefortressitemforge.txt");
     DecodeFortressTables(bless ? core::DecodeTextFile(bless->Bytes()) : std::string(), forge ? core::DecodeTextFile(forge->Bytes()) : std::string(), out);

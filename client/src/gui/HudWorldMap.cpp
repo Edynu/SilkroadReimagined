@@ -492,10 +492,15 @@ void WorldMapWindow::DrawMap(ui::Frame& frame, const ui::Rect& at) {
             }
             const ui::Vec2 m = frame.pointer.position;
             if (m.x >= box.x && m.y >= box.y && m.x < box.Right() && m.y < box.Bottom()) {
-                std::string tip = c_.Text(fort->nameKey) + "\n" + c_.Text("UIIT_STT_FORT_OFFICAL_OCCUPYGUILD") + " : " +
-                                  (fort->holder != 0 ? fort->holderName : fort->ownerName) + "\n" + c_.Text("UIIT_STT_MAP_FORTRESS_GUILD_MASTER") + " : " +
-                                  fort->masterName;
-                if (!fort->introduction.empty()) tip += "\n" + fort->introduction;
+                // The 1.188 tooltip's fortress lines: its name and "(Large)" / "(Small)" (siegefortress.txt's Scale),
+                // "Occupying guild : NAME" (or "Nothing"), then "Guild Master: NAME" and the introduction.
+                std::string tip = c_.Text(fort->nameKey) + "(" + c_.Text(p.scale == 0 ? "UIIT_STT_FORT_SCALE_BIG" : "UIIT_STT_FORT_SCALE_SMALL") + ")";
+                const std::string holder = fort->holder != 0 ? fort->holderName : fort->ownerName;
+                tip += "\n" + c_.Text("UIIT_STT_FORT_OFFICAL_OCCUPYGUILD") + " : " + (holder.empty() ? c_.Text("UIIT_STT_NONE") : holder);
+                if (!holder.empty()) {
+                    tip += "\n" + FormatText(c_.Text("UIIT_STT_MAP_FORTRESS_GUILD_MASTER"), {fort->masterName});
+                    if (!fort->introduction.empty()) tip += "\n" + fort->introduction;
+                }
                 frame.interface.ShowTooltip(tip, box);
             }
         }

@@ -258,6 +258,8 @@ void PlayScreen::HandleQuest(ScreenContext& context, const proto::QuestEvent& ev
             // The reward refused by the server (the reward window checks the choice first, MSG01 / MSG04): the
             // original's answer to the choice, "The reward was not given due to an unknown error."
             else if (line.code == proto::QuestCode::BadChoice) post(data.Text("UIIT_STT_QUESTREWARD_ERROR"));
+            // A give-up while an NPC's talk is open: "NPC chat window is on. ..."
+            else if (line.code == proto::QuestCode::Talking) post(data.Text("UIIT_STT_QUEST_GIVEUP_1"));
             core::LogInfo("game: quest {}: refused ({})", line.quest, int(line.code));
             break;
         case Kind::Rewarded: {
@@ -267,6 +269,8 @@ void PlayScreen::HandleQuest(ScreenContext& context, const proto::QuestEvent& ev
             if (r.skillExp != 0) post(std::format("{} {}", data.Text("UIIT_STT_QUESTREWARD_SPEXP"), r.skillExp));
             if (r.sp != 0) post(std::format("{} {}", data.Text("UIIT_STT_QUESTREWARD_SP"), r.sp));
             if (r.gold != 0) post(std::format("{} {}", data.Text("UIIT_STT_QUESTREWARD_GOLD"), r.gold));
+            // The temple quests' points: "[N]of AP points gained." (the original's point update, kind 0x10).
+            if (r.ap != 0) post(FormatText(data.Text("UIIT_STT_EGYPT_AP_POINT_RECOVER_RESULT"), {std::to_string(r.ap)}));
             break;
         }
         }

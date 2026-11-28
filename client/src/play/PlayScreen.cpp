@@ -3580,6 +3580,17 @@ void PlayScreen::Interface(ScreenContext& context, FrameSnapshot& snapshot) {
         }
         npcMenu_.reset();
     }
+    // An NPC's talk over (the original's 0x704B): told once its window and what it opened (a store, a storage) are all
+    // closed; the server refuses a quest's give-up until then.
+    {
+        std::uint32_t talking = 0;
+        if (hud_.Shown(hud::kNpc) && hud_.interface() != nullptr) {
+            if (const auto* w = dynamic_cast<const NpcWindow*>(hud_.interface()->Window(hud::kNpc))) talking = w->gate() != 0 ? w->gate() : w->npc();
+        }
+        if (talking == 0 && (hud_.Shown(hud::kStore) || hud_.Shown(hud::kStorage) || hud_.Shown(hud::kGuildStorage))) talking = talkNpc_;
+        if (talkNpc_ != 0 && talking != talkNpc_ && !replay_) shared_->session->EndNpcTalk(talkNpc_);
+        talkNpc_ = talking;
+    }
     LogoutTick(context.time);
     TakeSpeech(context.time);
     // The quick window (1.188's CNIFMiniQuestWnd) once the player has quests and its layout is read.

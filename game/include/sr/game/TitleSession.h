@@ -146,6 +146,8 @@ public:
     void CancelLogout();
     // A shop put away (ShopClose: a specialty NPC's decides the safe trade).
     void CloseShop(std::uint32_t npc);
+    // An NPC's talk over (NpcTalkEnd).
+    void EndNpcTalk(std::uint32_t npc);
     // A quick slot the player changed (the server keeps them).
     void SetQuickSlot(const proto::QuickSlotRecord& record);
     // A chat line (PlayerState::QueueChat numbers it).

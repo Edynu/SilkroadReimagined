@@ -248,6 +248,7 @@ enum class QuestCode : std::uint8_t {
     BadChoice = 7,   // the reward's choice does not fit
     NotUnderWay = 8,
     Busy = 9,        // dead, or in a dealing
+    Talking = 10,    // given up while an NPC's talk is open (the original's failure 5: UIIT_STT_QUEST_GIVEUP_1)
 };
 // A request's answer (the moment the NPC says on success is in QuestSays).
 struct QuestAnswer {
@@ -268,6 +269,7 @@ struct QuestRewarded {
     std::uint64_t exp = 0, skillExp = 0, gold = 0;
     std::uint32_t sp = 0, inventory = 0;
     std::vector<std::uint32_t> items; // their refIds
+    std::uint32_t ap = 0; // the temple quests' points (the alliance's reputation, "AP"): "[%d]of AP points gained."
     template <typename V>
     void Visit(V& v) {
         v("quest", quest);
@@ -277,6 +279,7 @@ struct QuestRewarded {
         v("sp", sp);
         v("inventory", inventory);
         v("items", items);
+        v("ap", ap);
     }
 };
 

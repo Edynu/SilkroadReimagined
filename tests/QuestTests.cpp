@@ -771,6 +771,12 @@ TEST_CASE("Quests: offered, counted, handed in and rewarded by their rules (a ma
     Ask(quests, proto::QuestAccept{kGiver, 20001});
     CHECK(host.Last<proto::QuestAnswer>().code == proto::QuestCode::Ok);
     CHECK(quests.Record(1, 20001)->progress[0] == 0);
+    // Not given up while an NPC's talk is open (the original's failure 5).
+    host.who.talking = true;
+    Ask(quests, proto::QuestAbandon{20001});
+    CHECK(host.Last<proto::QuestAnswer>().code == proto::QuestCode::Talking);
+    CHECK(quests.Record(1, 20001)->status != proto::QuestStatus::Abandoned);
+    host.who.talking = false;
     // Given up: its quest items back to nothing, and it may be taken again.
     host.bag["ITEM_T_FANG"] = 2;
     Ask(quests, proto::QuestAbandon{20001});
@@ -1046,6 +1052,7 @@ TEST_CASE("Quests: a temple quest's player kills counted by the victim's level, 
     REQUIRE(host.rewarded.points.size() == 1);
     CHECK(host.rewarded.points[0].amount == 3);
     CHECK(host.rewarded.points[0].name == "TEMPLE_ANUBIS");
+    CHECK(host.Last<proto::QuestRewarded>().ap == 3); // told: "[3]of AP points gained."
 }
 
 TEST_CASE("Game server: a quest of ours offered at its NPC, taken, handed in, rewarded by the rates and kept") {
@@ -1082,6 +1089,27 @@ TEST_CASE("Game server: a quest of ours offered at its NPC, taken, handed in, re
     const auto letter = Got<proto::ItemMoved>(p);
     REQUIRE(letter.changed.size() == 1);
     CHECK(letter.changed[0].item == kLetter);
+    CHECK(Got<proto::QuestChanged>(p).state.status == proto::QuestStatus::Achieving);
+    CHECK(Got<proto::QuestAnswer>(p).code == proto::QuestCode::Ok);
+    CHECK(Got<proto::QuestSays>(p).moment == "accepted");
+    // Not given up while the giver's talk is open (the original's failure 5), nor after another NPC's talk-end; given
+    // up once its own has ended; then taken again.
+    p.c->Send(proto::QuestAbandon{20010});
+    CHECK(Got<proto::QuestAnswer>(p).code == proto::QuestCode::Talking);
+    p.c->Send(proto::NpcTalkEnd{p.finisher});
+    p.c->Send(proto::QuestAbandon{20010});
+    CHECK(Got<proto::QuestAnswer>(p).code == proto::QuestCode::Talking);
+    p.c->Send(proto::NpcTalkEnd{p.giver});
+    p.c->Send(proto::QuestAbandon{20010});
+    CHECK(Got<proto::QuestGone>(p).why == proto::QuestEnd::Abandoned);
+    CHECK(Got<proto::ItemMoved>(p).emptied.size() == 1); // the letter taken back
+    p.c->Send(proto::NpcTalk{p.giver});
+    CHECK(Got<proto::NpcMenu>(p).entity == p.giver);
+    CHECK(Got<proto::NpcQuests>(p).rows.size() == 1);
+    p.c->Send(proto::QuestTalk{p.giver, 20010});
+    CHECK(Got<proto::QuestSays>(p).moment == "offer");
+    p.c->Send(proto::QuestAccept{p.giver, 20010});
+    CHECK(Got<proto::ItemMoved>(p).changed.size() == 1); // the letter again
     CHECK(Got<proto::QuestChanged>(p).state.status == proto::QuestStatus::Achieving);
     CHECK(Got<proto::QuestAnswer>(p).code == proto::QuestCode::Ok);
     CHECK(Got<proto::QuestSays>(p).moment == "accepted");

@@ -2102,6 +2102,12 @@ TEST_CASE("the world map's tables: every map's, floor's and label's pictures (wo
     CHECK(world->TilesDown() == 11);
     CHECK(world->drawW == (world->regionRight - world->regionLeft + 1) * 32);
     CHECK(world->Tile(0, 0) == "interface\\worldmap\\map\\map_world_46x113.ddj");
+    // The fortresses' places with their scale (siegefortress.txt): Jangan and Hotan large, the Bandit Fortress small.
+    for (const FortressMapPlace& p : data.fortresses) {
+        if (p.fortress == "FORTRESS_JANGAN" || p.fortress == "FORTRESS_HOTAN") CHECK(p.scale == 0);
+        if (p.fortress == "FORTRESS_BIJEOKDAN") CHECK(p.scale == 1);
+    }
+    CHECK(std::any_of(data.fortresses.begin(), data.fortresses.end(), [](const FortressMapPlace& p) { return p.scale != 0; }));
     // Every map's and floor's pictures are in the files, but for the later content's (Jupiter's: maps 16 and 17,
     // floors 2020..2023).
     std::set<int> missing;

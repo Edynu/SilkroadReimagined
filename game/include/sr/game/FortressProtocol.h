@@ -339,6 +339,9 @@ struct FortressStructureRecord {
     std::uint8_t upgradeLevel = 0;
     std::uint32_t waitMinutes = 0;
     std::vector<std::uint32_t> upgrades;
+    // A war camp's guild, its id and name (0 / empty: none, or not a camp): the map's tooltip names it to that guild.
+    std::uint32_t guild = 0;
+    std::string guildName;
     template <typename V>
     void Visit(V& v) {
         v("zone", zone);
@@ -356,6 +359,8 @@ struct FortressStructureRecord {
         v("upgradeLevel", upgradeLevel);
         v("waitMinutes", waitMinutes);
         v("upgrades", upgrades, 4);
+        v("guild", guild);
+        v("guildName", guildName, 64);
     }
 };
 struct FortressStructureList {

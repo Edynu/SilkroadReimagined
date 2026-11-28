@@ -937,6 +937,13 @@ TEST_CASE("Fortress war: barricades by the holder, war camps by the attackers: t
     f.structures.push_back({211, kCampBase, game::StructureKind::Headquarters, "SN_STRUCTURE_HEADQUARTERS_00", 0, {kStart.region, 985.0f, 50.0f, 430.0f}, 0});
     rig.config.fortress.items.push_back({kBarricadeManual, "ITEM_FORT_MANUAL_BARRICADE", {3, 3, 3, 8}, "STRUCTURE_BARRICADE_01", 1, 1, 0, 7, 100}); // no reuse in the test (30 s)
     rig.config.fortress.items.push_back({kCampManual, "ITEM_FORT_MANUAL_BATTLECAMP", {3, 3, 3, 8}, "STRUCTURE_HEADQUARTERS_01", 1, 1, 0, 3, 200}); // (30 minutes)
+    // The camp's reference row (the battle aide's list holds the structures that have one).
+    if (const assets::ObjectRow* campRow = characters->Find(std::string_view("STRUCTURE_HEADQUARTERS_01"))) {
+        server::StructureReference camp;
+        camp.refObjId = campRow->refObjId;
+        camp.codename = "STRUCTURE_HEADQUARTERS_01";
+        rig.config.fortress.structureReferences.push_back(camp);
+    }
     rig.game->Stop();
     REQUIRE(t.Db().Query("UPDATE _siegefortress SET guildid = 201 WHERE fortressid = 1").Ok());
     REQUIRE(t.Db().Query("UPDATE _guildmember SET siegeauthority = 1 WHERE memberclass = 0").Ok()); // the masters: Commanders
@@ -984,6 +991,20 @@ TEST_CASE("Fortress war: barricades by the holder, war camps by the attackers: t
     REQUIRE(camp.size() == 2);
     CHECK((camp[0] != 0) != (camp[1] != 0));
     CHECK(use(b, camps, 0).error == std::uint16_t(FortressError::ItemCampBuilt));
+    // The battle aide's list names the camp's guild (the map's "Installation guild" for that guild's members).
+    {
+        b.c->Send(proto::FortressStructuresQuery{b.aide, 1});
+        proto::FortressStructureList list;
+        REQUIRE(b.c->Expect(list));
+        int named = 0;
+        for (const proto::FortressStructureRecord& r : list.structures) {
+            if (r.kind != std::uint8_t(game::StructureKind::Headquarters) || r.guild == 0) continue;
+            CHECK(r.guild == 202);
+            CHECK(r.guildName == "Raiders");
+            ++named;
+        }
+        CHECK(named == 1);
+    }
     // The Raiders rise at their camp (within 250 of it).
     const auto rise = rig.game->GetFortresses() != nullptr ? const_cast<server::Fortresses*>(forts)->RevivalPlace(b.character, kStart.region) : std::nullopt;
     REQUIRE(rise.has_value());

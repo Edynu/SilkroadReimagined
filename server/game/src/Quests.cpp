@@ -995,6 +995,7 @@ void Quests::Finished(std::uint32_t entity, PlayerQuests& p, const QuestDef& q, 
     if (const auto who = host_.QuestPlayer(entity)) core::LogInfo("quests: {} finishes {} ({} times)", who->name, q.codename, r.times);
     Send(entity, proto::QuestGone{q.id, proto::QuestEnd::Finished, r.times});
     proto::QuestRewarded told{q.id, reward.exp, reward.skillExp, reward.gold, reward.sp, reward.inventory, {}};
+    for (const game::QuestReward::Points& points : reward.points) told.ap += points.amount; // told as the original's point update
     Send(entity, told);
     Answer(entity, q.id, proto::QuestCode::Ok);
     // Ours: the window's last words "Quest completed." (the finisher said its `done` before the reward; `done-now` is the
@@ -1042,6 +1043,10 @@ void Quests::Abandon(std::uint32_t entity, std::uint32_t quest, proto::QuestEnd 
     if (p == nullptr || q == nullptr) return;
     const auto it = p->records.find(quest);
     if (it == p->records.end() || !UnderWay(it->second)) return Answer(entity, quest, proto::QuestCode::NotUnderWay);
+    // The player's give-up: not while an NPC's talk is open (the original's order: the record under way, then the talk).
+    if (why == proto::QuestEnd::Abandoned) {
+        if (const auto who = host_.QuestPlayer(entity); who && who->talking) return Answer(entity, quest, proto::QuestCode::Talking);
+    }
     // Its quest items back: what it gave on starting and what it gathered.
     std::vector<QuestGoal::Items> back;
     const auto add = [&](const std::string& item) {
@@ -1095,7 +1100,7 @@ void Quests::ShareKill(std::uint32_t killer, const Credit& credit) {
         }
         return;
     }
-    // The members near the killer: in its world, within 1000 of it (3D; the original's vt+0x51C).
+    // The members near the killer: in its world, within 1000 of it (3D, as the original's).
     std::optional<proto::WorldPosition> at;
     for (const auto& [entity, place] : party.members)
         if (entity == killer) at = place;

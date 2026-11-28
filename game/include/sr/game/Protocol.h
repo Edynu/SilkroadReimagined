@@ -58,7 +58,9 @@ using MessageId = std::uint16_t;
 // 16: a Scorn's caster with its buff (BuffAdded.source).
 // 17: a fortress's controlling guild's union (FortressRecord.controllerUnion): the war's defenders.
 // 18: the beginners' return (kNpcBeginnerReturn, UseGate to kGateBeginnerRecall / kGateBeginnerDeath, GateStatus 34, 35).
-inline constexpr std::uint32_t kProtocolVersion = 18;
+// 19: an NPC's talk over (NpcTalkEnd); a quest's give-up refused during one (QuestCode::Talking); a war camp's guild
+//     (FortressStructureRecord.guild, .guildName); a quest's temple points (QuestRewarded.ap).
+inline constexpr std::uint32_t kProtocolVersion = 19;
 
 // Limits when a field names none.
 inline constexpr std::size_t kMaxString = 1024;

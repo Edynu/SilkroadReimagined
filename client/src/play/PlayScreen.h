@@ -145,6 +145,7 @@ private:
     bool talkAtGate_ = false;  // a click: at the gate, its menu (C7i); --use-gate goes through at once
     std::optional<game::proto::GateMenu> gateMenu_;
     std::optional<game::proto::NpcMenu> npcMenu_;
+    std::uint32_t talkNpc_ = 0; // the NPC (or gate) whose talk is open, until NpcTalkEnd is sent
     // NPCs (C7i): the one clicked, talked to once the character stands near it.
     std::uint32_t pendingNpc_ = 0;
     bool storageShow_ = false;

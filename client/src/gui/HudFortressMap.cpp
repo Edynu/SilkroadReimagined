@@ -157,7 +157,8 @@ private:
     // level), "Current status : ...", "Upgraded : N step", "Durability : hp/most", "Defense power : N"; with a next level
     // "Next level condition", "Required level N", "Upgrade cost N Gold", "Upgrading GP N GP" and, while it waits, "Allowed
     // after H hours and M minutes"; between them "Features:" and its skill's description (the structure's DefaultSkill_1:
-    // SN_SKILL_STRUCTURE_*_TT_DESC). Ours: no installation guild (a camp's guild is not sent).
+    // SN_SKILL_STRUCTURE_*_TT_DESC). A war camp's: its name, and for the player's own guild's camp its installation guild,
+    // defence and durability.
     void Tooltip(ui::Frame& frame, const ui::Rect& view) {
         const ui::Vec2 mouse = frame.pointer.position;
         for (const proto::FortressStructureRecord& r : c_.fortress->StructureList().structures) {
@@ -169,6 +170,21 @@ private:
             if (row == nullptr) return;
             std::vector<ui::TooltipLine> lines;
             const auto line = [&](std::string text) { lines.push_back({std::move(text)}); };
+            const ui::Rect icon{std::floor(s.x - 12.0f), std::floor(s.y - 12.0f), 24.0f, 24.0f};
+            // A war camp: its name alone; the player's own guild's camp also a blank line, "Installation guild : NAME",
+            // its defence and durability (the 1.188 tooltip's camp branch).
+            if (r.kind == std::uint8_t(game::StructureKind::Headquarters)) {
+                line(c_.Text(row->nameKey));
+                const bool mine = r.guild != 0 && c_.guild != nullptr && c_.guild->InGuild() && c_.guild->Guild().id == r.guild;
+                if (mine) {
+                    line(std::string());
+                    line(c_.Text("UIIT_STT_FORT_HEADQUARTERS_GUILD") + " : " + r.guildName);
+                    line(c_.Text("UIIT_STT_FORT_BATTLEAIDE_DEFENSE") + " : " + std::to_string(int(row->phyDefence)));
+                    line(c_.Text("PARAM_DUR") + " : " + std::to_string(r.hp) + "/" + std::to_string(r.maxHp));
+                }
+                frame.interface.ShowTooltip(std::move(lines), icon, {});
+                return;
+            }
             const bool next = HasNext(r);
             line(c_.Text(row->nameKey) + (next ? std::string() : " " + c_.Text("UIIT_STT_FORT_BATTLEAIDE_UPGRADE_MAX")));
             std::string state;

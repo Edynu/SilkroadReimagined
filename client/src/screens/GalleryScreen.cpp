@@ -1755,11 +1755,28 @@ void GalleryScreen::Update(ScreenContext& context, FrameSnapshot& snapshot) {
             list.npc = 1;
             list.fortress = 1;
             std::uint32_t zone = 84;
+            int camps = 0;
             for (const assets::NamedSpot& s : spots_) {
                 if (s.name.find("STRUCTURE_POS_JA_") == std::string::npos) continue;
                 proto::FortressStructureRecord r;
                 const bool heart = s.name.find("FORT_STONE") != std::string::npos, tower = s.name.find("GUARD_TOWER") != std::string::npos;
                 const bool gate = s.name.find("GATE") != std::string::npos, barricade = s.name.find("BARRICADE") != std::string::npos;
+                // The war camps (fortress-map): every other one the player's guild's (the Dragons'), the others the Ravens'.
+                if (s.name.find("HEADQUARTERS") != std::string::npos && page_ == "fortress-map") {
+                    r.zone = zone++;
+                    r.region = s.region;
+                    r.x = s.x;
+                    r.z = s.z;
+                    r.refObjId = 19544; // STRUCTURE_HEADQUARTERS_01
+                    r.kind = std::uint8_t(game::StructureKind::Headquarters);
+                    r.maxHp = 300000;
+                    r.hp = 240000;
+                    r.guild = camps % 2 == 0 ? 1u : 9u;
+                    r.guildName = camps % 2 == 0 ? "Dragons" : "Ravens";
+                    ++camps;
+                    list.structures.push_back(r);
+                    continue;
+                }
                 if (!heart && !tower && !gate && !barricade) continue;
                 if (barricade && page_ == "fortress-map") continue;
                 r.zone = zone++;

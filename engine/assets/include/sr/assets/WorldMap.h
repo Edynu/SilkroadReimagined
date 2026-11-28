@@ -111,7 +111,10 @@ struct FortressMapPlace {
     std::string fortress; // FORTRESS_JANGAN
     std::string town;     // RN_CH_JANGAN
     int regionX = 0, regionZ = 0, x = 0, y = 0;
+    int scale = 0;        // siegefortress.txt's Scale (col 6): 0 "Large", else "Small" (the map's tooltip)
 };
+// siegefortress.txt (0 service, 1 id, 2 codename, ..., 6 Scale): each place's scale by its fortress's codename.
+void DecodeFortressScales(std::string_view text, std::vector<FortressMapPlace>& places);
 
 // The client's own fortress tables (server_dep\silkroad\textdata): refsiegeblessbuff.txt (the manager's blessings: 0 service,
 // 1 BlessID, 2 the fortress, 3 the buff's skill, 4 gold, 5 GP) and siegefortressitemforge.txt (the smith's and the trainer's

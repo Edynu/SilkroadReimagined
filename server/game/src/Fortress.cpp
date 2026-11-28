@@ -1078,6 +1078,11 @@ struct Fortresses::State {
         r.hp = std::uint32_t(std::clamp<std::int64_t>(s.hp, 0, r.maxHp));
         r.state = std::uint16_t((s.state == kStructDestroyed ? 1 : 0) | (s.open ? 2 : 0));
         r.repairCost = std::uint32_t(RepairCost(f, s));
+        // A war camp's guild (the original's structure state names a command post's guild).
+        if (f.Spot(s).kind == StructureKind::Headquarters && s.owner != 0) {
+            r.guild = s.owner;
+            r.guildName = GuildName(s.owner);
+        }
         if (const StructureReference* ref = Reference(s.refObjId)) {
             r.upgradeGold = ref->gold;
             r.upgradePoints = ref->guildPoints;

@@ -1937,6 +1937,18 @@ struct ShopClose {
     }
 };
 
+// An NPC's talk over (the original's 0x704B): its window closed with nothing it opened (a store, a storage) still open.
+// From an NPC's menu (NpcMenu, GateMenu) until this, ShopClose or a trip elsewhere, the server counts the player as
+// talking: a quest is not given up meanwhile (QuestCode::Talking).
+struct NpcTalkEnd {
+    static constexpr MessageId kId = 0x1098;
+    std::uint32_t entity = 0;
+    template <typename V>
+    void Visit(V& v) {
+        v("entity", entity);
+    }
+};
+
 struct ShopOpen {
     static constexpr MessageId kId = 0x1090;
     std::uint32_t entity = 0;

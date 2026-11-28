@@ -72,6 +72,8 @@ public:
         bool sharedParty = false;
         // A quest's trial (QuestDef::Trial): in berserk (the body mode 1), a job's suit worn (the job state not 4), dead.
         bool berserk = false, jobSuit = false, dead = false;
+        // An NPC's talk open (from its menu to NpcTalkEnd): no quest given up meanwhile (the original's failure 5).
+        bool talking = false;
         // Standing in a town (_RefRegion IsBattleField 0): no capture's `raise` there (QNO_EU_IVY_1's minute).
         bool town = false;
         // Its counted deeds (ours, sr_char_records: the beta quests' `start record`), by name.

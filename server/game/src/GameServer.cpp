@@ -282,6 +282,9 @@ struct GameServer::State : SkillHost, PartyHost, GuildHost, FortressHost, Commun
         // option: proto::kReverseTo*, 0 an ordinary return scroll) and the map's point for option 7.
         std::uint8_t reverseOption = 0;
         bool toThiefDen = false; // the scroll read is the thieves' town's (its transport comes along)
+        // The NPC (or gate) whose talk is open: from its menu to NpcTalkEnd, ShopClose or a trip elsewhere (the original's
+        // talk flag); 0 none.
+        std::uint32_t talkingTo = 0;
         std::uint32_t thiefDenPoint = 0; // where that scroll leads: the point of the building its Param4 names
         std::uint32_t reversePoint = 0;
         // The places it goes back to: where it last read a return scroll, where it last died (region 0: none).
@@ -1501,6 +1504,7 @@ struct GameServer::State : SkillHost, PartyHost, GuildHost, FortressHost, Commun
         if (it == npcs.end() || !npc) return RefuseGate(peer, talk.entity, "npc", proto::GateStatus::NoSuchGate);
         const proto::FlatPosition a = me ? proto::ToFlat(me->position) : proto::FlatPosition{}, b = proto::ToFlat(npc->position);
         if (!me || std::hypot(a.x - b.x, a.z - b.z) > config.gateReach) return RefuseGate(peer, talk.entity, "npc", proto::GateStatus::TooFar);
+        player.talkingTo = talk.entity;
         SendMessage(*peer.connection, proto::NpcMenu{talk.entity, NpcServices(it->second->codename, it->second->refObjId) | PointServices(it->second->refObjId),
                                                      NpcTaxFor(it->second->refObjId, player), SafeTradeAt(player, it->second->codename)});
         if (quests) quests->TellNpc(player.entity, talk.entity); // its quests' rows
@@ -4759,6 +4763,7 @@ struct GameServer::State : SkillHost, PartyHost, GuildHost, FortressHost, Commun
         who.berserk = p->berserkUntil.has_value();
         who.jobSuit = p->jobState != game::kNoJob;
         who.dead = p->dead;
+        who.talking = p->talkingTo != 0;
         who.deeds = p->deeds;
         if (const auto at = world->Where(entity)) {
             who.region = at->position.region;
@@ -5946,6 +5951,7 @@ struct GameServer::State : SkillHost, PartyHost, GuildHost, FortressHost, Commun
     // teleport zone's; on this server only: a move to another game server leaves it). A transport left behind goes with
     // its goods (only a kill or a termination drops them: Coses::Dismiss).
     void TravelTo(std::uint64_t peerId, PlayerWorld& player, const proto::WorldPosition& to, bool withTransport = false) {
+        player.talkingTo = 0; // a trip ends an NPC's talk (the original resets it with the body)
         if (exchanges) exchanges->End(player.entity); // a teleport ends its exchange (ours: the original's busy player takes no gate)
         if (alchemy) alchemy->End(player.entity);
         if (stalls) stalls->Leave(player.entity);       // and its stall
@@ -9821,7 +9827,7 @@ struct GameServer::State : SkillHost, PartyHost, GuildHost, FortressHost, Commun
     // A gate's menu (C7i): what its point offers, as the original's NPC window lists it (the
     // services mask of its select answer): the teleport when it leads somewhere, the return point
     // when its point may be one (teleportdata column 10).
-    void TalkToGate(Peer& peer, const PlayerWorld& player, const proto::GateTalk& talk) {
+    void TalkToGate(Peer& peer, PlayerWorld& player, const proto::GateTalk& talk) {
         const assets::TeleportPoint* point = nullptr;
         if (const auto status = AtGate(player, talk.gate, point); status != proto::GateStatus::Ok) return RefuseGate(peer, talk.gate, "talk", status);
         proto::GateMenu menu{talk.gate, 0};
@@ -9834,6 +9840,7 @@ struct GameServer::State : SkillHost, PartyHost, GuildHost, FortressHost, Commun
         if (point->recall) menu.services |= proto::kGateRecallPoint;
         if (point->toReturn) menu.services |= proto::kGateToReturn;
         menu.tax = NpcTaxFor(point->ownerRefObjId, player);
+        player.talkingTo = talk.gate;
         SendMessage(*peer.connection, menu);
     }
 
@@ -12259,7 +12266,14 @@ struct GameServer::State : SkillHost, PartyHost, GuildHost, FortressHost, Commun
                 if (proto::ShopOpen open; decode(open) && player.entity != 0) OpenShop(peer, player, open);
                 return;
             case proto::ShopClose::kId:
-                if (proto::ShopClose close; decode(close) && player.entity != 0) CloseShop(player, close);
+                if (proto::ShopClose close; decode(close) && player.entity != 0) {
+                    if (player.talkingTo == close.entity) player.talkingTo = 0;
+                    CloseShop(player, close);
+                }
+                return;
+            case proto::NpcTalkEnd::kId:
+                // Only the talk it names (another NPC's may have begun since).
+                if (proto::NpcTalkEnd end; decode(end) && player.entity != 0 && player.talkingTo == end.entity) player.talkingTo = 0;
                 return;
             case proto::ShopBuy::kId:
                 if (proto::ShopBuy buy; decode(buy) && player.entity != 0) BuyGood(peer, player, buy);
