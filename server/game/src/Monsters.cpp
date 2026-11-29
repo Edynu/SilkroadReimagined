@@ -34,6 +34,16 @@ float Distance(const proto::WorldPosition& a, const proto::WorldPosition& b) {
     return float(std::hypot(p.x - q.x, p.z - q.z));
 }
 
+// The distance between a monster and the one it sees, reaches or strikes, in space: the original's AI measures the
+// actors' relative place in all three axes. A dungeon's floors lie over each other in one region (Donhwang's four,
+// 140 apart): on the flat a monster on the floor below stood beside its target, saw it and struck it through the floor
+// (the user's report 2026-11-29). Its walks, its home and its places about the target stay on the flat.
+float SpaceDistance(const proto::WorldPosition& a, const proto::WorldPosition& b) {
+    const proto::FlatPosition p = proto::ToFlat(a), q = proto::ToFlat(b);
+    const double dx = p.x - q.x, dy = double(a.y) - double(b.y), dz = p.z - q.z;
+    return float(std::sqrt(dx * dx + dy * dy + dz * dz));
+}
+
 } // namespace
 
 std::optional<proto::WorldPosition> MonsterWayRound(
@@ -910,7 +920,7 @@ struct Monsters::State {
                     const auto it = playersByRegion.find(std::uint16_t(((rz + dz) << 8) | (rx + dx)));
                     if (it == playersByRegion.end()) continue;
                     for (const Player* p : it->second) {
-                        const float d = Distance(p->position, place->position);
+                        const float d = SpaceDistance(p->position, place->position);
                         if (nest.spec.warGuild != 0 && !WarFoe(nest.spec, *p)) continue; // a guard: only the side's enemies in the war
                         if (nest.spec.warGuild == 0 && InTown(p->position)) continue; // town ground is safe (the user's report 2026-11-14)
                         if (const auto c = chasers.find(p->entity); c != chasers.end() && c->second >= SquadLimit(p->position)) continue; // its squad full
@@ -947,7 +957,7 @@ struct Monsters::State {
                 for (const Player* p : it->second) {
                     if (!p->alive || p->hidden || m.states.Idles(p->entity)) continue;
                     if (InTown(p->position)) continue; // a town is safe ground (inferred)
-                    const float d = Distance(p->position, place.position);
+                    const float d = SpaceDistance(p->position, place.position);
                     if (game::BanditHunts(kind, p->job) && d < hd) {
                         hunted = p;
                         hd = d;
@@ -972,7 +982,7 @@ struct Monsters::State {
         if (other == players.end() || !other->second->alive || other->second->hidden) return;
         if (Struck(other->first) != other->first) return; // its owner on it: never struck
         if (!game::BanditHunts(game::BanditKind(nest.spec.bandit), other->second->job)) return;
-        if (Distance(other->second->position, place.position) + game::kBanditSwitchCloser > Distance(who->second->position, place.position)) return;
+        if (SpaceDistance(other->second->position, place.position) + game::kBanditSwitchCloser > SpaceDistance(who->second->position, place.position)) return;
         if (m.foe.entity != other->first) std::swap(m.foe, m.rival);
         if (m.foe.entity != other->first) m.foe = {other->first, 0, 0, Clock::now()};
         m.target = other->first;
@@ -1149,7 +1159,7 @@ struct Monsters::State {
             return GoHome(m, now, out);
         }
         const proto::WorldPosition& there = who->second->position;
-        const float distance = Distance(place->position, there);
+        const float distance = SpaceDistance(place->position, there); // its trace, its reach, its attack's pick
         // The trace: its tactics' TraceData less however far it stands beyond 1.5 times its home radius; its target farther
         // and it drops the fight where it stands (idle; it walks back from outside its circle and recovers there). A still
         // one's trace is its reach; one whose boundary does not hold it (btTraceBoundary 0, 2) never gives up by distance.
@@ -1486,7 +1496,7 @@ struct Monsters::State {
             const auto who = players.find(it->target);
             const auto place = world.Where(m.entity);
             if (who != players.end() && who->second->alive && who->second->stats != nullptr && place &&
-                Distance(place->position, who->second->position) <= it->reach) {
+                SpaceDistance(place->position, who->second->position) <= it->reach) {
                 game::HitRoll roll{false, true, nullptr};
                 if (who->second->wall) roll.wall = &*who->second->wall;
                 out.hits.push_back({m.entity, it->target, game::RollHit(m.current, *who->second->stats, it->attack, roll, random), it->skill,

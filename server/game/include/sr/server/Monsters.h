@@ -175,7 +175,7 @@ public:
             int level = 1;                           // the monster's
         };
         std::vector<Hit> hits;
-        std::vector<std::uint32_t> healed; // gave up and went home: their health back to full
+        std::vector<std::uint32_t> healed; // their health risen (the natural recovery, a part of what they lack): told anew
         std::vector<std::uint32_t> statesChanged; // a state ended (or a death ended them all)
         // A unique of the world's hives came into being (its region awake or not; MonsterNest::hiveMax).
         struct Unique {

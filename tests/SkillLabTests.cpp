@@ -511,6 +511,107 @@ TEST_CASE("Skill lab: the setup's developer commands through the game server: a 
     game.Stop();
 }
 
+TEST_CASE("Monsters: a standing monster's natural recovery is told with the health it has, not its whole (game files)") {
+    // The user's report 2026-11-29: a strong monster's bar went full now and then in a fight, back at the next hit. The
+    // recovery (every 4 s while it stands, its MaxContain) was told with its most health.
+    namespace proto = game::proto;
+    TestDatabase t;
+    SKIP_WITHOUT_DATABASE(t);
+    const std::string dir = LabGameDir();
+    if (dir.empty()) {
+        MESSAGE("SR_GAME_DIR not set - skipped");
+        return;
+    }
+    std::string error;
+    assets::FileSystem fs;
+    REQUIRE_MESSAGE(assets::MountGameArchives(fs, dir, error), error);
+    auto characters = std::make_shared<assets::CharacterTable>();
+    REQUIRE_MESSAGE(characters->Load(fs, error), error);
+    const assets::ObjectRow* mangnyang = characters->Find(std::string_view("MOB_CH_MANGNYANG"));
+    REQUIRE(mangnyang != nullptr);
+    REQUIRE(mangnyang->maxContain > 0);
+
+    core::JobSystem jobs{2};
+    net::NetService net{1};
+    server::GameServer game;
+    server::GameServerConfig config;
+    config.listen = Local();
+    config.databaseUrl = t.Url();
+    auto rules = std::make_shared<game::CharacterRules>();
+    for (auto [first, last] : {std::pair<char32_t, char32_t>{U'0', U'9'}, {U'A', U'Z'}, {U'a', U'z'}}) rules->names.Allow(first, last);
+    rules->creation.AddFigure(100, game::CreationRules::Race::China, true);
+    rules->creation.AddArmourSet(game::CreationRules::Race::China, true, 1, 2, 3);
+    rules->creation.AddWeapon(game::CreationRules::Race::China, 10);
+    config.rules = rules;
+    config.files = &fs;
+    config.characters = characters;
+    config.levels.assign(150, 1000);
+    config.reportInterval = 50ms;
+    config.jobs = &jobs;
+    config.databaseThreads = 2;
+    config.devCommands = true;
+    REQUIRE_MESSAGE(game.Start(config, error), error);
+
+    REQUIRE(server::CreateAccount(t.Db(), "healacct", "secret1", error) == server::CreateAccountResult::Created);
+    bool ok = false;
+    const std::int64_t account = server::FindAccount(t.Db(), "healacct", ok)->id;
+    Client c(net, game.Port(), [&] { game.Poll(2ms); });
+    REQUIRE(c.Greet());
+    proto::LobbyEnter e;
+    e.ticket = server::IssueTicket(t.Db(), account, config.id, 30, error);
+    c.Send(e);
+    proto::LobbyEntered lobby;
+    REQUIRE(c.Expect(lobby));
+    proto::CharacterCreate m;
+    m.name = "Healer";
+    m.model = 100;
+    m.chest = 1;
+    m.legs = 2;
+    m.shoes = 3;
+    m.weapon = 10;
+    c.Send(m);
+    proto::LobbyResult r;
+    REQUIRE(c.Expect(r));
+    REQUIRE(r.status == proto::LobbyStatus::Ok);
+    const std::int64_t character = server::ListCharacters(t.Db(), account, config.id, 0, ok)[0].id;
+    server::CharacterRow::Place here;
+    here.region = assets::RegionId(76, 105);
+    here.x = 600;
+    here.y = 140;
+    here.z = 900;
+    REQUIRE(server::SavePlaces(t.Db(), {{character, here}}));
+    c.Send(proto::CharacterSelect{"Healer"});
+    REQUIRE(c.Expect(r));
+    c.Send(proto::WorldEnter{});
+    proto::WorldEntered entered;
+    REQUIRE(c.Expect(entered));
+    REQUIRE(entered.status == proto::WorldStatus::Ok);
+
+    // An ordinary monster (it recovers; a lab's still one does not) with 100,000 health, stunned so it stands, then
+    // struck to half.
+    constexpr std::uint32_t kHealth = 100'000, kStrike = 50'000;
+    c.Send(proto::DevSpawn{"MOB_CH_MANGNYANG", -60, 0, proto::LabBehaviour::Normal, kHealth, 9});
+    proto::DevSpawned spawned;
+    REQUIRE(Await(c, spawned, [](const proto::DevSpawned& x) { return x.tag == 9; }));
+    REQUIRE(spawned.entity != 0);
+    proto::DevAfflict stun;
+    stun.target = spawned.entity;
+    stun.state = std::uint8_t(game::StateKind::Stun);
+    stun.ms = 20000;
+    c.Send(stun);
+    c.Send(proto::DevStrike{spawned.entity, kStrike});
+    proto::EntityDamaged hit;
+    REQUIRE(Await(c, hit, [&](const proto::EntityDamaged& x) { return x.target == spawned.entity && x.damage == kStrike; }));
+    CHECK(hit.hp == kHealth - kStrike);
+    // Its recovery within the next 4 s tick: a part back, told as what it has (it was told as 100,000).
+    proto::EntityDamaged healed;
+    REQUIRE(Await(c, healed, [&](const proto::EntityDamaged& x) { return x.target == spawned.entity && x.attacker == 0 && x.damage == 0; }, 10s));
+    CHECK(healed.hp > kHealth - kStrike);
+    CHECK(healed.hp < kHealth);
+    CHECK(healed.hp <= kHealth - kStrike + mangnyang->maxContain);
+    game.Stop();
+}
+
 TEST_CASE("Skill lab: a target behind a wall is out of sight: the cast refused (0x3010), one in the open struck (game files)") {
     namespace proto = game::proto;
     TestDatabase t;

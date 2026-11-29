@@ -6493,8 +6493,10 @@ struct GameServer::State : SkillHost, PartyHost, GuildHost, FortressHost, Commun
             }
             if (player.hp == 0) Die(player, nullptr, monsters->RefOf(h.monster));
         }
+        // Their recovery told with the health they now have (it was told as full: a strong monster standing in a fight showed
+        // a whole bar every 4 s until the next hit).
         for (std::uint32_t healed : events.healed) {
-            if (const game::CombatStats* s = monsters->Stats(healed)) Broadcast(healed, proto::EntityDamaged{healed, 0, 0, s->maxHp, 0});
+            if (monsters->Stats(healed) != nullptr) Broadcast(healed, proto::EntityDamaged{healed, 0, 0, monsters->Hp(healed), 0});
         }
     }
 
