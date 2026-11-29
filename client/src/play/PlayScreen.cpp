@@ -2225,7 +2225,8 @@ void PlayScreen::Listen(ScreenContext& context) {
     // starts (SoundOcclusion).
     const bool occlusion = context.options != nullptr && context.options->beta.soundOcclusion;
     if (occlusion && context.feedback != nullptr) {
-        if (std::shared_ptr<const AudioCube> cube = context.feedback->LatestAudioCube()) {
+        // A new cube only (ten a second): the latest stays in the channel between them.
+        if (std::shared_ptr<const AudioCube> cube = context.feedback->LatestAudioCube(); cube && cube != audioCube_) {
             audioCubeDump_ = context.config.GetString("audio-cube-dump", "");
             // The room's echo from the cube: how many directions round the head (every fourth texel of the five faces
             // but the one below) meet the world within 800, and how far they meet it. The open: next to none; a street

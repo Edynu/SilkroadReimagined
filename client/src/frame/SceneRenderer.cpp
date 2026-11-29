@@ -187,6 +187,7 @@ bool SceneRenderer::Init(rhi::Device& device, gfx::AssetStore& assets, std::uint
     slots.usage = rhi::BufferUsage::Storage;
     slots.debugName = "depth probe slots";
     slots.cpuVisible = true;
+    slots.readback = true; // the CPU reads it
     probeBuffer_ = device.CreateBuffer(slots);
     if (!probePipeline_ || !probeBuffer_) {
         error = "cannot create the depth probe";
@@ -794,27 +795,30 @@ void SceneRenderer::AddAudioCube(gfx::RenderGraph& graph, gfx::RenderGraph::Reso
 #ifdef SR_AUDIO_OCCLUSION
     constexpr std::uint32_t W = AudioCube::kWidth, H = AudioCube::kHeight;
     constexpr float kNear = 2.0f, kFar = 1500.0f;
-    // The slots whose frames have finished: the newest handed back.
+    // The slots whose frames have finished: the newest alone read and handed back, the older ones let go.
     if (audioReady_) {
         const auto* mapped = static_cast<const std::byte*>(device_->MappedMemory(audioBuffer_));
         const std::uint64_t completed = device_->CompletedFrame();
-        std::uint64_t newest = 0;
-        for (std::uint32_t s = 0; s < kAudioSlots && mapped != nullptr; ++s) {
-            AudioAsk& ask = audioAsks_[s];
+        std::uint32_t newest = kAudioSlots;
+        for (std::uint32_t s = 0; s < kAudioSlots; ++s) {
+            const AudioAsk& ask = audioAsks_[s];
             if (ask.frame == 0 || ask.frame > completed) continue;
-            if (ask.frame > newest) {
-                newest = ask.frame;
-                auto cube = std::make_shared<AudioCube>();
-                cube->eye = ask.eye;
-                cube->viewProj = ask.viewProj;
-                cube->nearZ = kNear;
-                cube->farZ = kFar;
-                cube->frame = ask.frame;
-                cube->depth.resize(std::size_t(W) * H);
-                std::memcpy(cube->depth.data(), mapped + std::size_t(s) * W * H * 4, cube->depth.size() * 4);
-                audioCubeReady_ = std::move(cube);
-            }
-            ask.frame = 0;
+            if (newest == kAudioSlots || ask.frame > audioAsks_[newest].frame) newest = s;
+        }
+        if (newest != kAudioSlots && mapped != nullptr) {
+            const AudioAsk& ask = audioAsks_[newest];
+            auto cube = std::make_shared<AudioCube>();
+            cube->eye = ask.eye;
+            cube->viewProj = ask.viewProj;
+            cube->nearZ = kNear;
+            cube->farZ = kFar;
+            cube->frame = ask.frame;
+            cube->depth.resize(std::size_t(W) * H);
+            std::memcpy(cube->depth.data(), mapped + std::size_t(newest) * W * H * 4, cube->depth.size() * 4);
+            audioCubeReady_ = std::move(cube);
+        }
+        for (AudioAsk& ask : audioAsks_) {
+            if (ask.frame != 0 && ask.frame <= completed) ask.frame = 0;
         }
     }
     if (!view.audioCube || world_.Live() == 0) return;
@@ -841,6 +845,7 @@ void SceneRenderer::AddAudioCube(gfx::RenderGraph& graph, gfx::RenderGraph::Reso
         slots.size = std::size_t(kAudioSlots) * W * H * 4;
         slots.usage = rhi::BufferUsage::Storage;
         slots.cpuVisible = true;
+        slots.readback = true; // the CPU reads it
         slots.debugName = "audio cube slots";
         if (!audioPass_[0].Init(*device_, rhi::Format::Unknown, rhi::Format::D32Float, limits, error) ||
             !audioPass_[1].Init(*device_, rhi::Format::Unknown, rhi::Format::D32Float, limits, error)) {
@@ -853,9 +858,12 @@ void SceneRenderer::AddAudioCube(gfx::RenderGraph& graph, gfx::RenderGraph::Reso
         audioReady_ = true;
         core::LogInfo("render: the audio cube made ({} x {}, faces of {})", W, H, AudioCube::kFace);
     }
+    const auto now = std::chrono::steady_clock::now();
+    if (now < audioNextAt_) return; // ten a second
     const std::uint64_t frame = device_->RecordingFrame();
     const std::uint32_t slot = std::uint32_t(frame % kAudioSlots);
-    if (audioAsks_[slot].frame != 0) return; // its last copy not read yet: skip a frame
+    if (audioAsks_[slot].frame != 0) return; // its last copy not read yet: the next frame
+    audioNextAt_ = now + kAudioCubeInterval;
     // The six faces round the player's head: +x, -x, +y, -y, +z, -z, each 90 degrees square, y flipped as the camera's
     // (Vulkan's y points down: the triangles keep their winding for the back-face culling).
     static const glm::vec3 kDirs[6] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};

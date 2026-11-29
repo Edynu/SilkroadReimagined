@@ -136,6 +136,10 @@ struct BufferDesc {
     // true: persistently mapped, CPU-writable (dynamic data).
     // false: GPU-only memory filled once from initialData (meshes).
     bool cpuVisible = true;
+    // With cpuVisible: memory the CPU reads back (what the GPU wrote: a depth probe, the audio cube), cached and coherent.
+    // The writable kind may be the card's own memory through the bus, where a CPU read is uncached and very slow (96 KB
+    // took the render thread 2.5 ms a frame).
+    bool readback = false;
 };
 
 enum class VertexFormat : std::uint8_t { Float2, Float3, Float4, RGBA8Unorm, UByte4, UInt4 };

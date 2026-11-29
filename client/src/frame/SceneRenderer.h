@@ -8,6 +8,7 @@
 // both into an offscreen colour + depth target, composited into the swapchain pass.
 
 #include <array>
+#include <chrono>
 #include <memory>
 #include <unordered_map>
 #include <string>
@@ -85,11 +86,16 @@ private:
     void DrawShadows(rhi::CommandList& cmd, const SceneView& view);
     // The sound occlusion's depth cube (ours, experimental; SR_AUDIO_OCCLUSION): the static world's objects culled for six
     // faces round the eye (two depth-only passes of three views; no characters, no swaying parts, nothing under a few
-    // units), drawn into the 3 x 2 atlas, copied into a mapped slot and handed back once its frame is done.
+    // units), drawn into the 3 x 2 atlas, copied into a mapped slot and handed back once its frame is done. Ten a second
+    // (kAudioCubeInterval), the newest finished one read.
     void AddAudioCube(gfx::RenderGraph& graph, gfx::RenderGraph::Resource instances, gfx::RenderGraph::Resource meshes,
                       gfx::RenderGraph::Resource geometry, const SceneView& view);
     void DrawAudioCube(rhi::CommandList& cmd);
     static constexpr std::uint32_t kAudioSlots = 3;
+    // The sound system asks each sound's muffle every 0.1 s and eases it over a fifth of a second, the room's echo at most
+    // every 50 ms: a cube a frame was never heard, and cost the GPU two cullings and six faces at every frame.
+    static constexpr std::chrono::milliseconds kAudioCubeInterval{100};
+    std::chrono::steady_clock::time_point audioNextAt_{};
     struct AudioAsk {
         std::uint64_t frame = 0;
         glm::vec3 eye{0.0f};
