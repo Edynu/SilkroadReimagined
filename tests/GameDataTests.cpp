@@ -159,7 +159,7 @@ TEST_CASE("every mesh, material set and resource decodes") {
 
     std::map<std::string, int> ok, failed;
     std::size_t skinned = 0, lightmapped = 0, parts = 0, partsWithMaterial = 0, brokenInGameData = 0;
-    std::size_t withNavMesh = 0, navCells = 0;
+    std::size_t withNavMesh = 0, navCells = 0, meshed = 0, boxed = 0;
     int navFailed = 0;
     for (const std::string& path : fs.ListFiles()) {
         const std::string key = sr::core::NormalizeAssetPath(path);
@@ -193,6 +193,10 @@ TEST_CASE("every mesh, material set and resource decodes") {
             }
             ResourceData resource;
             decoded = DecodeBsr(data->Bytes(), resource, error);
+            if (decoded && !resource.meshPaths.empty()) {
+                ++meshed;
+                boxed += resource.box.min[0] <= resource.box.max[0] ? 1 : 0;
+            }
             // Effect-only resources (sunbeams, lamps, empty.bsr) have no meshes.
             if (decoded && !resource.meshPaths.empty()) {
                 ModelData model;
@@ -217,6 +221,9 @@ TEST_CASE("every mesh, material set and resource decodes") {
     CHECK(ok["bmt"] == 3133);
     CHECK(ok["bsr"] == 5559); // every JMXVRES 0109 file
     CHECK(failed.empty());
+    // The posed box (section 7 after the navmesh path): in all but 8 (those keep their meshes' box).
+    CHECK(meshed == 5519);
+    CHECK(boxed == 5511);
     CHECK(skinned == 4118);
     CHECK(lightmapped == 4062);
     // Resources naming files the archives lack: 16 summer-event decorations, a test field, a Jupiter
@@ -228,6 +235,32 @@ TEST_CASE("every mesh, material set and resource decodes") {
     CHECK(navFailed == 0);
     CHECK(withNavMesh > 0);
     MESSAGE("meshes with an object navmesh: " << withNavMesh << " (" << navCells << " cells)");
+}
+
+TEST_CASE("a resource's posed box: the body as its default clip poses it, not the bind pose") {
+    const auto dir = GameDir();
+    if (dir.empty()) return;
+    FileSystem fs;
+    std::string error;
+    REQUIRE_MESSAGE(MountGameArchives(fs, dir, error), error);
+    const auto box = [&](const char* path) {
+        const auto file = fs.Read(path);
+        ResourceData resource;
+        REQUIRE(file.has_value());
+        REQUIRE_MESSAGE(DecodeBsr(file->Bytes(), resource, error), error);
+        return resource.box;
+    };
+    // The raven pet: its skeleton's bind pose lies on the ground (its root 1.5 up), its stand clip hovers it at about
+    // 20; the box is up there, where the original draws its name and picks it.
+    const Bounds raven = box("res\\cos\\p_raven02.bsr");
+    CHECK(raven.min[1] == doctest::Approx(18.7f).epsilon(0.01));
+    CHECK(raven.max[1] == doctest::Approx(21.7f).epsilon(0.01));
+    // A man from the ground to his head.
+    const Bounds man = box("res\\char\\china\\chinaman_adventurer.bsr");
+    CHECK(man.min[1] == doctest::Approx(0.0f).epsilon(0.05));
+    CHECK(man.max[1] == doctest::Approx(18.1f).epsilon(0.01));
+    // The tiger woman crouches in her clip (her bind pose stands 19 high): her box's top at 8.4.
+    CHECK(box("res\\mob\\china\\tigerwoman.bsr").max[1] == doctest::Approx(8.4f).epsilon(0.01));
 }
 
 TEST_CASE("every skeleton, animation and compound decodes") {

@@ -217,6 +217,14 @@ void WorldStreamer::StartEffects(const gfx::AssetStore& assets, AttachedLighting
     });
 }
 
+bool WorldStreamer::TakeSlot(std::size_t bones, std::uint32_t& offset) {
+    std::vector<std::uint32_t>& pool = bones <= kSmallBones && !freeSmall_.empty() ? freeSmall_ : freeLarge_;
+    if (pool.empty() || bones > kLargeBones) return false;
+    offset = pool.back();
+    pool.pop_back();
+    return true;
+}
+
 void WorldStreamer::SetPalettes(std::uint32_t base, std::uint32_t small, std::uint32_t large) {
     animating_ = small + large != 0;
     freeSmall_.clear();

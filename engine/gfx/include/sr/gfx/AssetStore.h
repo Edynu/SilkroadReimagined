@@ -134,6 +134,9 @@ struct ModelInfo {
     // The parts' records in the mesh table: what instances draw.
     std::uint32_t meshBase = 0, meshCount = 0;
     assets::Bounds bounds;
+    // The body's box: its .bsr's posed box (the original's body height and pick box: a raven's at its hover, not its
+    // bind pose on the ground), else `bounds`.
+    assets::Bounds bodyBox;
     // Ours: the box of its solid parts alone (neither cut out nor blended: a tree's trunk, not its leaves), what the follow
     // camera is kept out of; min above max when it has none.
     assets::Bounds solidBounds{{1.0f, 1.0f, 1.0f}, {-1.0f, -1.0f, -1.0f}};

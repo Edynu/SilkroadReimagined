@@ -83,6 +83,10 @@ public:
     };
     // The moving objects, posed by the owner each frame (their palettes: Animated::paletteOffset).
     std::vector<Animated>& AnimatedObjects() { return animated_; }
+    // A palette slot from the same pools for a skinned model of the owner's own (a stage's prop: the create screen's
+    // lizard); false when none is left or it has more than kLargeBones bones. Given back with ReleaseSlot.
+    bool TakeSlot(std::size_t bones, std::uint32_t& offset);
+    void ReleaseSlot(std::uint32_t offset) { (offset >= largeBase_ ? freeLarge_ : freeSmall_).push_back(offset); }
     // Before Start; both outlive the streamer's use of them.
     void SetNavigation(game::NavLoader* loader, game::NavWorld* world) {
         navLoader_ = loader;

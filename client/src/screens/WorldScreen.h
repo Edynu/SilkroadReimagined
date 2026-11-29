@@ -491,6 +491,15 @@ private:
         // A ground item's own effects (its drop model's ambient particles), once it is shown.
         std::vector<std::uint32_t> ambient;
         bool ambientStarted = false;
+        // A stage prop with a skeleton and clips (the create screen's lizard): its standing clip looped, as the map
+        // objects' (WorldStreamer::AnimatedObjects), in a palette slot of the streamer's pools.
+        struct Motion {
+            gfx::AssetId clip;
+            std::shared_ptr<const assets::AnimationData> animation; // once in (till then the bind pose)
+            anim::SkeletonPose pose;
+            std::uint32_t paletteOffset = 0;
+        };
+        std::shared_ptr<Motion> motion;
     };
     std::vector<Prop> props_;
     std::unordered_map<std::uint32_t, Prop> ground_;

@@ -31,7 +31,7 @@ void Sample(const assets::AnimationData& anim, const std::vector<int>& trackBone
     for (std::size_t tr = 0; tr < anim.tracks.size() && tr < trackBone.size(); ++tr) {
         const int bone = trackBone[tr];
         const assets::AnimationTrack& track = anim.tracks[tr];
-        if (bone < 0 || track.keys.size() <= k1) continue;
+        if (bone < 0 || std::size_t(bone) >= rotations.size() || std::size_t(bone) >= translations.size() || track.keys.size() <= k1) continue;
         const auto& a = track.keys[k0];
         const auto& b = track.keys[k1];
         rotations[static_cast<std::size_t>(bone)] = glm::slerp(ToQuat(a.rotation), ToQuat(b.rotation), alpha);
@@ -73,6 +73,15 @@ void SkeletonPose::Init(const assets::SkeletonData& skeleton) {
     for (std::size_t i = 0; motionRoot_ < 0 && i < count; ++i) {
         if (skeleton.bones[i].parent < 0) motionRoot_ = static_cast<int>(i);
     }
+
+    // The mixer's clips go on (a walker's slot taken by another body sharing the clip keeps its clock), their tracks
+    // mapped onto this skeleton: the old mapping's bones may lie past its end.
+    cycle_.bones = MapClip(cycle_.clip, cycle_.startMs).bones;
+    cycleFrom_.bones = MapClip(cycleFrom_.clip, cycleFrom_.startMs).bones;
+    for (Once& o : onces_) o.clip.bones = MapClip(o.clip.clip, o.clip.startMs).bones;
+    fromRotations_.clear(); // a blend from the old body's pose: none
+    fromTranslations_.clear();
+    blendLeft_ = 0.0f;
 }
 
 void SkeletonPose::SetAnimation(const assets::AnimationData* animation) {

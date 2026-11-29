@@ -499,6 +499,7 @@ void AssetStore::LoadModel(AssetId id, Record& r) {
     }
     if (info->parts.empty()) return Fail(r, "no meshes");
     info->bounds = model.bounds;
+    info->bodyBox = model.resource.box.min[0] <= model.resource.box.max[0] ? model.resource.box : model.bounds;
     info->animationPaths = model.animationPaths;
     info->animationSets = model.animationSets;
     for (const assets::ResourceData::ModifierSet& set : model.resource.modifierSets) {

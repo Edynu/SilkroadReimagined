@@ -1,6 +1,7 @@
 #include "sr/assets/Model.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <limits>
 
@@ -584,11 +585,18 @@ bool DecodeBsr(std::span<const std::byte> file, ResourceData& out, std::string& 
         return false;
     }
     // [7] string: the .bms whose object navmesh the object walks on (often a floor mesh made for
-    // it); 0 for objects without one.
+    // it); 0 for objects without one. Then f32 x 6, a box (min, max) of the model as posed (its default clip's,
+    // not the bind pose's: the raven's at its hover height), and a second box, unset (1e38, -1e38), in every file read.
     if (sections[7] != 0 && sections[7] < file.size()) {
         core::BinaryReader n(file, sections[7]);
         std::string path = n.CountedString();
         if (n.Ok() && isMesh(path)) out.navMeshPath = std::move(path);
+        Bounds box;
+        for (float& v : box.min) v = n.F32();
+        for (float& v : box.max) v = n.F32();
+        bool valid = n.Ok();
+        for (int k = 0; k < 3 && valid; ++k) valid = box.min[k] <= box.max[k] && std::abs(box.min[k]) < 1e6f && std::abs(box.max[k]) < 1e6f;
+        if (valid) out.box = box;
     }
     // [5] animation sets (optional; a malformed one is dropped, not an error):
     //   u32 sets, per set: string name, u32 states, per state:

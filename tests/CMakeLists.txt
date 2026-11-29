@@ -51,8 +51,9 @@ add_executable(sr_tests
     StreamingTests.cpp
     ProtocolTests.cpp
     NetTests.cpp
+    PoseTests.cpp
 )
-target_link_libraries(sr_tests PRIVATE sr::assets sr::net sr::ui sr::game httplib::httplib asio doctest::doctest sr_compile_options)
+target_link_libraries(sr_tests PRIVATE sr::assets sr::anim sr::net sr::ui sr::game httplib::httplib asio doctest::doctest sr_compile_options)
 sr_copy_openssl_runtime(sr_tests)
 # The client's HUD manager and windows, tested headless (they need only sr::ui and sr::game).
 set(SR_HUD_SOURCES Hud HudChat HudGuild HudGuildBoxes HudCommunity HudAcademy HudOpenMarket HudInventory HudMinimap HudNotices HudPerformance HudNpc HudPlayer HudTarget HudOptions HudSkills HudSkillTooltip HudUnderBar HudWindows HudParty HudAutoPotion HudGuildMaster HudGuildWar HudFortress HudActions HudFortressMap HudFortressWork HudMapView HudWorldMap HudExchange HudStall HudFreePvp HudQuest HudGameGuide HudInstance HudFlagWorld HudArena HudCos HudAlchemy HudItemOptions HudJobs HudTrade HudMagicPop HudMall HudServices HudTemple ErrorTexts)

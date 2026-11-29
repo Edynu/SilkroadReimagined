@@ -326,6 +326,10 @@ void WorldScreen::Exit(ScreenContext& context, FrameSnapshot& snapshot) {
             snapshot.worldCommands.push_back(remove);
         }
         context.assets.Release(p.model);
+        if (p.motion) {
+            context.assets.Release(p.motion->clip);
+            streamer_.ReleaseSlot(p.motion->paletteOffset);
+        }
     }
     props_.clear();
     for (auto& [key, p] : ground_) {
@@ -801,7 +805,7 @@ bool WorldScreen::RayHitsStage(float screenX, float screenY, float width, float 
     // In the model's own space the box is its bounds; the ray's parameter stays the world's distance.
     const glm::mat4 toModel = glm::inverse(world);
     const glm::vec3 lo(toModel * glm::vec4(o, 1.0f)), ld(toModel * glm::vec4(d, 0.0f));
-    const assets::Bounds& b = m.info->bounds;
+    const assets::Bounds& b = m.info->bodyBox; // the original pick box: the body as posed (a raven up at its hover)
     float tNear = 0.0f, tFar = 5000.0f; // the original's ray: 5,000 from the camera
     for (int axis = 0; axis < 3; ++axis) {
         const float lowB = b.min[axis], highB = b.max[axis];
@@ -1059,12 +1063,13 @@ bool WorldScreen::PlaceEffect(const gfx::EffectSystem::Anchor& anchor, glm::mat4
     } else {
         out = root;
         if (anchor.atHeight || anchor.atMiddle || !anchor.bone.empty()) {
-            // "*" raises the root by the body's height: its bounding box's top, scaled (keeps it,
+            // "*" raises the root by the body's height: its posed box's top, scaled (keeps it,
             // reads it for): a quest's mark, a stun's stars over the head. Our hits without a
-            // bone, the flights and a bone the model lacks take its middle.
+            // bone, the flights and a bone the model lacks take its middle (the box's: a raven's up at its hover).
             const auto& info = characterModels_[characters_[slot].type].info;
-            const float share = anchor.atHeight ? 1.0f : 0.5f;
-            if (info) out = out * glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, info->bounds.max[1] * share, 0.0f));
+            const float top = info ? info->bodyBox.max[1] : 0.0f;
+            const float height = !info ? 0.0f : anchor.atHeight ? top : std::max(0.5f * (info->bodyBox.min[1] + top), 0.5f * top);
+            if (info) out = out * glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, height, 0.0f));
         }
     }
     if (anchor.turnOf != 0) {
@@ -1081,7 +1086,7 @@ float WorldScreen::StageHeight(std::size_t slot) const {
     const auto& info = characterModels_[characters_[slot].type].info;
     glm::mat4 root(1.0f);
     if (!info || !StageBone(slot, {}, root)) return 0.0f;
-    return info->bounds.max[1] * glm::length(glm::vec3(root[1]));
+    return info->bodyBox.max[1] * glm::length(glm::vec3(root[1]));
 }
 
 void WorldScreen::UpdateEffects(ScreenContext& context, FrameSnapshot& snapshot) {
@@ -1272,9 +1277,30 @@ void WorldScreen::UpdateCharacters(ScreenContext& context, FrameSnapshot& snapsh
         add.handle = p.handle;
         add.model = p.model;
         add.world = p.world;
+        add.paletteOffset = p.motion ? p.motion->paletteOffset : 0;
         snapshot.worldCommands.push_back(add);
     };
-    for (Prop& p : props_) addProp(p);
+    for (Prop& p : props_) {
+        // A skinned prop (the create screen's lizard) loops its standing clip, the map objects' choice: a palette slot
+        // first, then its instance (PoseObjects poses it).
+        if (!p.added && !p.hidden && !p.motion) {
+            const std::shared_ptr<const gfx::ModelInfo> info = context.assets.Model(p.model);
+            std::uint32_t offset = 0;
+            if (info && info->skeleton && !info->animationPaths.empty() && streamer_.TakeSlot(info->skeleton->bones.size(), offset)) {
+                assets::ResourceData sets;
+                sets.animationPaths = info->animationPaths;
+                sets.animationSets = info->animationSets;
+                std::string clip = sets.StateAnimation("default", 0);
+                if (clip.empty()) clip = info->animationPaths.front();
+                p.motion = std::make_shared<Prop::Motion>();
+                p.motion->clip = context.assets.RequestAnimation(clip, 0);
+                p.motion->pose.Init(*info->skeleton);
+                p.motion->paletteOffset = offset;
+                core::LogInfo("world: a prop moves ({})", clip);
+            }
+        }
+        addProp(p);
+    }
     for (auto& [key, p] : ground_) {
         addProp(p);
         // Its own effects: gold's item_drop_money.efp, a rare's item_drop_equip_rare.efp, ... (all in the
@@ -1756,14 +1782,31 @@ void WorldScreen::StepFootprints(ScreenContext& context) {
 }
 
 // The moving map objects (WorldStreamer::AnimatedObjects): each its clip looped from its own moment, on the workers,
-// into this slot's palettes after the characters'.
+// into this slot's palettes after the characters'. The skinned stage props (the lizard) the same, in slots of those pools.
 void WorldScreen::PoseObjects(ScreenContext& context, FrameSnapshot& snapshot) {
     std::vector<WorldStreamer::Animated>& objects = streamer_.AnimatedObjects();
-    if (dungeon_ || objects.empty() || palettes_.empty()) return;
+    const bool moving = std::any_of(props_.begin(), props_.end(), [](const Prop& p) { return p.motion != nullptr; });
+    if (palettes_.empty() || ((dungeon_ || objects.empty()) && !moving)) return;
     SR_ZONE("world: objects' poses");
     auto* memory = static_cast<std::byte*>(context.device.MappedMemory(palettes_[context.slot]));
     if (memory == nullptr) return;
     const double time = context.time;
+    for (Prop& p : props_) {
+        if (!p.motion) continue;
+        Prop::Motion& m = *p.motion;
+        if (!m.animation) {
+            if (auto clip = context.assets.Animation(m.clip)) {
+                m.animation = std::move(clip);
+                m.pose.SetAnimation(m.animation.get());
+            }
+        }
+        m.pose.Evaluate(static_cast<float>(time * 1000.0), false);
+        const std::vector<glm::mat4>& palette = m.pose.Palette();
+        const std::size_t bones = std::min<std::size_t>(palette.size(), WorldStreamer::kLargeBones);
+        std::memcpy(memory + std::size_t{m.paletteOffset} * sizeof(glm::mat4), palette.data(), bones * sizeof(glm::mat4));
+    }
+    snapshot.scene.worldPalettes = palettes_[context.slot];
+    if (dungeon_ || objects.empty()) return;
     // The Video page's Dynamic Animation (slot 12; the original's engine option 14): off, the map objects stand still on
     // their clip's first frame (the original runs its animated objects' clips only while it is on).
     const bool animate = context.options == nullptr || context.options->video.current()[12] != 0;

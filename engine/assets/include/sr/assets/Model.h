@@ -120,6 +120,9 @@ struct ResourceData {
     std::vector<MaterialSet> materialSets;
     std::vector<std::string> meshPaths;      // .bms
     std::string navMeshPath;                 // header word 7: the .bms whose object navmesh it walks on
+    // The box after that path: the model as its exporter posed it (a raven at its hover over its bind pose on the
+    // ground, a crouching monster low), what the original's body height and pick box follow. Min above max: none.
+    Bounds box{{1.0f, 1.0f, 1.0f}, {-1.0f, -1.0f, -1.0f}};
     std::string skeletonPath;                // .bsk, empty for static objects
     std::string skeletonAttachBone;          // wearer bone an item's skeleton hangs from
     std::vector<std::string> animationPaths; // .ban
