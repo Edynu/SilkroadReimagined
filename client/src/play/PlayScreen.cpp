@@ -5326,6 +5326,8 @@ void PlayScreen::Update(ScreenContext& context, FrameSnapshot& snapshot) {
             shown_ = true; // the town, the character and the interface in: the world fades in
             worldInAt_ = -1.0;
             loading_.End(context.assets);
+            // The server holds the character untouchable while its world loads (the original enters it only now).
+            if (!replay_ && shared_ && shared_->session) shared_->session->WorldReady();
         }
     }
     if (!shown_) {

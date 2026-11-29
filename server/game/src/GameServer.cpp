@@ -329,6 +329,12 @@ struct GameServer::State : SkillHost, PartyHost, GuildHost, FortressHost, Commun
         // Risen from death: untouchable until then (no monster takes it on, it attacks nobody;
         // the original's "Cannot attack or be attacked for 5 seconds during untouchable status").
         Clock::time_point untouchableUntil;
+        // Its client loading the world after an entry or a teleport (WorldEntered sent): untouchable meanwhile, until the
+        // client's WorldReady, its first move or kLoadingCap. The original enters a character into the world only when
+        // its client is ready to play; ours places it at once (the user's report 2026-11-29: struck while loading).
+        // `untouchableAfterLoading` is what untouchable time it had already (a revival's), counted from the end.
+        bool loading = false;
+        Clock::duration untouchableAfterLoading{};
         // Knocked by another player's hit: down or back until then; no walk, no skill meanwhile
         // (refuses a move in the knock's motions 8, 0x10, 0x12).
         game::Knock knocked = game::Knock::None;
@@ -12054,6 +12060,12 @@ struct GameServer::State : SkillHost, PartyHost, GuildHost, FortressHost, Commun
                 default: break;
                 }
             }
+            // An action (a walk, an attack, a cast, a trace, a pick-up): its client has the world, whatever it said (a
+            // loading client sends none; its own asks at an entry, its options, are no action).
+            if (player.entity != 0 && (m.id == proto::MoveTo::kId || m.id == proto::MoveToward::kId || m.id == proto::AttackTarget::kId ||
+                                       m.id == proto::UseSkill::kId || m.id == proto::Trace::kId || m.id == proto::PickUp::kId)) {
+                LoadingOver(player);
+            }
             // In the world (or on the way): only its messages.
             switch (m.id) {
             case proto::MoveTo::kId:
@@ -12272,6 +12284,9 @@ struct GameServer::State : SkillHost, PartyHost, GuildHost, FortressHost, Commun
                     if (player.talkingTo == close.entity) player.talkingTo = 0;
                     CloseShop(player, close);
                 }
+                return;
+            case proto::WorldReady::kId:
+                if (proto::WorldReady ready; decode(ready) && player.entity != 0) LoadingOver(player);
                 return;
             case proto::NpcTalkEnd::kId:
                 // Only the talk it names (another NPC's may have begun since).
@@ -13206,12 +13221,30 @@ struct GameServer::State : SkillHost, PartyHost, GuildHost, FortressHost, Commun
         outbox.clear();
     }
 
+    // The world loading on its client (an entry, a teleport): untouchable until it says the world is in, walks, or two
+    // minutes pass (a client that never says so is never untouchable long; meanwhile it strikes nobody either). The
+    // untouchable time it had already (a revival's 5 s, a match's) runs from the end.
+    static constexpr Clock::duration kLoadingCap = std::chrono::minutes(2);
+    void StartLoading(PlayerWorld& p) {
+        const auto now = Clock::now();
+        if (!p.loading) p.untouchableAfterLoading = p.untouchableUntil > now ? p.untouchableUntil - now : Clock::duration{};
+        p.loading = true;
+        p.untouchableUntil = std::max(p.untouchableUntil, now + kLoadingCap);
+    }
+    void LoadingOver(PlayerWorld& p) {
+        if (!p.loading) return;
+        p.loading = false;
+        p.untouchableUntil = Clock::now() + p.untouchableAfterLoading;
+        p.untouchableAfterLoading = {};
+    }
+
     // What follows a player's entry (a teleport too) at once: an entry clears the client's buffs, so the ones running,
     // again; its berserk; its job's look.
     void EnteredWorld(Peer& peer) {
         const auto it = players.find(peer.id);
         if (it == players.end()) return;
         PlayerWorld& entered = it->second;
+        StartLoading(entered);
         if (skillUnit) {
             for (const auto& b : entered.combat.buffs) SendMessage(*peer.connection, skillUnit->BuffMessage(b, Clock::now()));
             // Its berserk goes on through a teleport: told again, as the buffs are.

@@ -60,7 +60,8 @@ using MessageId = std::uint16_t;
 // 18: the beginners' return (kNpcBeginnerReturn, UseGate to kGateBeginnerRecall / kGateBeginnerDeath, GateStatus 34, 35).
 // 19: an NPC's talk over (NpcTalkEnd); a quest's give-up refused during one (QuestCode::Talking); a war camp's guild
 //     (FortressStructureRecord.guild, .guildName); a quest's temple points (QuestRewarded.ap).
-inline constexpr std::uint32_t kProtocolVersion = 19;
+// 20: the client's world in after an entry or a teleport (WorldReady): untouchable until then.
+inline constexpr std::uint32_t kProtocolVersion = 20;
 
 // Limits when a field names none.
 inline constexpr std::size_t kMaxString = 1024;

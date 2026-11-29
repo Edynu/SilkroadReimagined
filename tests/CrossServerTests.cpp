@@ -1810,6 +1810,12 @@ TEST_CASE("A split world: Capture the Flag: registered on both servers, one matc
     const auto annIn = Until<proto::WorldEntered>(ann, [](const proto::WorldEntered& w) { return w.position.region == game::flag::kRegion; });
     CHECK(annIn.position.region == game::flag::kRegion);
     CHECK(NoticeOf(bob, false, std::uint8_t(game::FlagState::MatchWorld)).value == game::flag::kWorld);
+    // Bob's client has the match's world in (it answers its entries as it reads them: WorldReady), as a game client
+    // does once its loading screen goes; the match's untouchable seconds run from then.
+    {
+        proto::Welcome none; // never sent again: half a second of reading
+        bob.c->Expect(none, 500ms);
+    }
     // Bob (41) is the higher: red (team 0) at the red camp; Ann blue.
     CHECK(std::abs(bobIn.position.x - game::flag::kCamps[0].x) < 5.0f);
     CHECK(std::abs(annIn.position.x - game::flag::kCamps[1].x) < 5.0f);

@@ -148,6 +148,8 @@ public:
     void CloseShop(std::uint32_t npc);
     // An NPC's talk over (NpcTalkEnd).
     void EndNpcTalk(std::uint32_t npc);
+    // The world in after an entry or a teleport (WorldReady).
+    void WorldReady();
     // A quick slot the player changed (the server keeps them).
     void SetQuickSlot(const proto::QuickSlotRecord& record);
     // A chat line (PlayerState::QueueChat numbers it).

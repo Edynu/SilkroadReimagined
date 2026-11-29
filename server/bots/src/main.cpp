@@ -1118,6 +1118,7 @@ int main(int argc, char** argv) {
                 break;
             case proto::WorldEntered::kId:
                 if (proto::WorldEntered e; proto::Decode(m.payload, e) && e.status == proto::WorldStatus::Ok) {
+                    Send(b, proto::WorldReady{}); // its world in at once (untouchable until it says so)
                     if (b.stage != Bot::Stage::InWorld) ++t.inWorld;
                     b.stage = Bot::Stage::InWorld;
                     b.entity = e.entity;

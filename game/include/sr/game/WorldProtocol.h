@@ -1949,6 +1949,15 @@ struct NpcTalkEnd {
     }
 };
 
+// The client's world in after an entry or a teleport (its loading screen gone). The original enters a character into
+// the world only when its client says it is ready to play; ours places it at once, untouchable (no monster takes it
+// on, nobody strikes it) until this, its first move, or two minutes.
+struct WorldReady {
+    static constexpr MessageId kId = 0x1099;
+    template <typename V>
+    void Visit(V&) {}
+};
+
 struct ShopOpen {
     static constexpr MessageId kId = 0x1090;
     std::uint32_t entity = 0;

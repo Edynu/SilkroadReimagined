@@ -206,7 +206,18 @@ public:
             }
             if (std::chrono::steady_clock::now() > end) return false;
             pump_();
+            const std::size_t before = inbox_.size();
             connection_->Receive(inbox_);
+            AnswerEntries(before);
+        }
+    }
+
+    // As a client whose world is in at once: each entry (WorldEntered) answered with WorldReady, as the game client
+    // does once its loading screen goes (the server holds a loading player untouchable until then).
+    bool answerEntries = true; // false: a client whose world is still loading
+    void AnswerEntries(std::size_t from) {
+        for (std::size_t i = from; i < inbox_.size() && answerEntries; ++i) {
+            if (inbox_[i].id == proto::WorldEntered::kId) connection_->Send(proto::WorldReady::kId, proto::Encode(proto::WorldReady{}));
         }
     }
 

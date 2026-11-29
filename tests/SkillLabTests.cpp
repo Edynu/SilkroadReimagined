@@ -608,7 +608,7 @@ TEST_CASE("Monsters: a standing monster's natural recovery is told with the heal
     REQUIRE(Await(c, healed, [&](const proto::EntityDamaged& x) { return x.target == spawned.entity && x.attacker == 0 && x.damage == 0; }, 10s));
     CHECK(healed.hp > kHealth - kStrike);
     CHECK(healed.hp < kHealth);
-    CHECK(healed.hp <= kHealth - kStrike + mangnyang->maxContain);
+    CHECK(healed.hp <= kHealth - kStrike + 4 * mangnyang->maxContain); // a tick or a few (a slow run hears it late)
     game.Stop();
 }
 

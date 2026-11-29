@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <thread>
 
@@ -54,12 +55,15 @@ struct ActionServer {
         proto::WorldEntered entered;
     };
     // A character of `level` at (x, z) of Jangan's region, `hp` of its health, entered (`before` given its id first).
-    Player Make(const std::string& name, int level, float x, std::uint32_t hp = 0, const std::function<void(std::int64_t)>& before = {}) {
+    // `answer` false: its client never says its world is in (WorldReady), as one still loading.
+    Player Make(const std::string& name, int level, float x, std::uint32_t hp = 0, const std::function<void(std::int64_t)>& before = {},
+                bool answer = true) {
         Player p;
         REQUIRE(server::CreateAccount(t.Db(), name + "acct", "secret1", error) == server::CreateAccountResult::Created);
         bool ok = false;
         const std::int64_t account = server::FindAccount(t.Db(), name + "acct", ok)->id;
         p.client = std::make_unique<Client>(net, game.Port(), [this] { game.Poll(2ms); });
+        p.client->answerEntries = answer;
         REQUIRE(p.client->Greet());
         proto::LobbyEnter e;
         e.ticket = server::IssueTicket(t.Db(), account, config.id, 30, error);
@@ -356,6 +360,55 @@ TEST_CASE("Game server: free PvP: a team after its wait, seen by others; the ori
     REQUIRE(ExpectAbout(*b.client, ea, f));
     CHECK(f.team == 0);
     CHECK_FALSE(strikes(b, ea));
+    s.game.Stop();
+}
+
+TEST_CASE("Game server: a player whose world is still loading is untouchable: a foe's strike takes nothing until it is in") {
+    // The user's report 2026-11-29: struck by monsters while the world was loading after an entry or a teleport. The
+    // original enters a character into the world only when its client is ready to play.
+    TestDatabase t;
+    SKIP_WITHOUT_DATABASE(t);
+    ActionServer s(t);
+    s.config.devCommands = true;
+    s.config.freePvpSeconds = 0.3;
+    s.config.pkProhibited = true;
+    REQUIRE_MESSAGE(s.game.Start(s.config, s.error), s.error);
+    auto a = s.Make("Hawk", 30, 1000);
+    auto b = s.Make("Turtle", 30, 1040, 0, {}, false); // its client never says its world is in
+    const std::uint32_t ea = a.entered.entity, eb = b.entered.entity;
+    // Foes: free PvP teams 1 and 2 (no action of its own: it stays loading).
+    proto::EntityFreePvp f;
+    a.client->Send(proto::FreePvp{1});
+    REQUIRE(ExpectAbout(*a.client, ea, f));
+    REQUIRE(ExpectAbout(*a.client, ea, f));
+    REQUIRE(f.team == 1);
+    b.client->Send(proto::FreePvp{2});
+    REQUIRE(ExpectAbout(*b.client, eb, f));
+    REQUIRE(ExpectAbout(*b.client, eb, f));
+    REQUIRE(f.team == 2);
+    // A strike of 100: refused or taken for nothing while it loads; its health after (none: not struck).
+    const auto strike = [&]() -> std::optional<std::uint32_t> {
+        proto::EntityDamaged d;
+        while (a.client->Expect(d, 100ms)) {
+        }
+        a.client->Send(proto::DevStrike{eb, 100});
+        const auto end = std::chrono::steady_clock::now() + 800ms;
+        while (std::chrono::steady_clock::now() < end) {
+            if (a.client->Expect(d, 200ms) && d.target == eb) return d.hp;
+        }
+        return std::nullopt;
+    };
+    // Two strikes while it loads: neither takes anything (its health told the same both times, if told at all).
+    const std::optional<std::uint32_t> first = strike(), second = strike();
+    if (first && second) CHECK(*second == *first);
+    // Its world in: the next strike lands, a hundred off.
+    b.client->Send(proto::WorldReady{});
+    proto::EntityDamaged none;
+    b.client->Expect(none, 100ms); // a turn of the server's loop
+    const std::optional<std::uint32_t> in = strike();
+    REQUIRE(in.has_value());
+    REQUIRE(second.has_value());
+    CHECK(*in + 100 == *second);
     s.game.Stop();
 }
 

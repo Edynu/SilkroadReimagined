@@ -92,6 +92,7 @@ void TitleSession::RequestLogout(proto::LogoutKind kind) { Send(game_, proto::Lo
 void TitleSession::CancelLogout() { Send(game_, proto::LogoutCancel{}); }
 void TitleSession::CloseShop(std::uint32_t npc) { Send(game_, proto::ShopClose{npc}); }
 void TitleSession::EndNpcTalk(std::uint32_t npc) { Send(game_, proto::NpcTalkEnd{npc}); }
+void TitleSession::WorldReady() { Send(game_, proto::WorldReady{}); }
 
 void TitleSession::SetQuickSlot(const proto::QuickSlotRecord& record) { Send(game_, proto::QuickSlotSet{record}); }
 
