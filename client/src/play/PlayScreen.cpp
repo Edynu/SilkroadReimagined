@@ -2357,9 +2357,9 @@ std::uint32_t PlayScreen::GroundUnder(float x, float y, float width, float heigh
     // Its name first (the nearest of the ones under the mouse), then a small upright cylinder over
     // each item (ours: the original picks the model).
     std::uint32_t best = 0;
-    float bestDepth = 2.0f;
+    float bestDepth = -1.0f; // the scene's depth is reversed: the nearest the greatest
     for (const ItemLabel& l : itemLabels_) {
-        if (x >= l.rect.x && x <= l.rect.Right() && y >= l.rect.y && y <= l.rect.Bottom() && l.depth < bestDepth && view_.Find(l.id) != nullptr) {
+        if (x >= l.rect.x && x <= l.rect.Right() && y >= l.rect.y && y <= l.rect.Bottom() && l.depth > bestDepth && view_.Find(l.id) != nullptr) {
             best = l.id;
             bestDepth = l.depth;
         }

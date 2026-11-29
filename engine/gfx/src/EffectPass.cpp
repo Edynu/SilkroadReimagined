@@ -49,6 +49,7 @@ bool EffectPass::Init(rhi::Device& device, rhi::Format color, rhi::Format depth,
     desc.depthFormat = depth;
     desc.depthTest = true;
     desc.depthWrite = false;
+    desc.reversedDepth = true; // the scene's (sr/gfx/Depth.h)
     desc.cull = rhi::CullMode::None;
     for (std::size_t b = 0; b < kEffectBlends; ++b) {
         desc.blend = Blending(static_cast<EffectBlend>(b));

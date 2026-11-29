@@ -13,6 +13,8 @@
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 
+#include "sr/gfx/Depth.h"
+
 namespace sr::gfx {
 
 struct ShadowCascades {
@@ -43,13 +45,14 @@ inline ShadowCascades BuildShadowCascades(const glm::mat4& viewProj, const glm::
     };
     std::array<glm::vec3, 4> nearCorner{}, farCorner{};
     const float corners[4][2] = {{-1, -1}, {1, -1}, {1, 1}, {-1, 1}};
+    // The scene's camera: its depth reversed (sr/gfx/Depth.h).
     for (int i = 0; i < 4; ++i) {
-        nearCorner[static_cast<std::size_t>(i)] = unproject(corners[i][0], corners[i][1], 0.0f);
-        farCorner[static_cast<std::size_t>(i)] = unproject(corners[i][0], corners[i][1], 1.0f);
+        nearCorner[static_cast<std::size_t>(i)] = unproject(corners[i][0], corners[i][1], kNearDepth);
+        farCorner[static_cast<std::size_t>(i)] = unproject(corners[i][0], corners[i][1], kFarDepth);
     }
-    const glm::vec3 forward = glm::normalize(unproject(0, 0, 1) - unproject(0, 0, 0));
-    const float nearDepth = glm::dot(unproject(0, 0, 0) - cameraPosition, forward);
-    const float farDepth = glm::dot(unproject(0, 0, 1) - cameraPosition, forward);
+    const glm::vec3 forward = glm::normalize(unproject(0, 0, kFarDepth) - unproject(0, 0, kNearDepth));
+    const float nearDepth = glm::dot(unproject(0, 0, kNearDepth) - cameraPosition, forward);
+    const float farDepth = glm::dot(unproject(0, 0, kFarDepth) - cameraPosition, forward);
     const float reach = std::clamp(distance, nearDepth + 1.0f, farDepth);
     // Split depths: between even and logarithmic, so the near cascades stay small.
     std::array<float, 5> split{};

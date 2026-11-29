@@ -76,6 +76,7 @@ bool TerrainPass::Init(rhi::Device& device, rhi::Format color, rhi::Format depth
     desc.fragmentEntry = "PSMain";
     desc.depthTest = true;
     desc.depthWrite = true;
+    desc.reversedDepth = true; // the scene's (sr/gfx/Depth.h): the camera's, the reflection's, the metal probe's
     desc.cull = rhi::CullMode::Back; // the original culls counter-clockwise
     desc.colorFormat = color;
     desc.depthFormat = depth;
@@ -88,10 +89,10 @@ bool TerrainPass::Init(rhi::Device& device, rhi::Format color, rhi::Format depth
     shadow.fragmentEntry = "PSShadow";
     shadow.blend = rhi::BlendMode::AlphaBlend;
     shadow.depthWrite = false;
-    // The shadow's vertices are the terrain's, computed alike; a nudge towards the camera covers
-    // any difference in rounding between the two shaders.
-    shadow.depthBiasConstant = -1.0f;
-    shadow.depthBiasSlope = -1.0f;
+    // The shadow's vertices are the terrain's, computed alike; a nudge towards the camera (up the reversed depth)
+    // covers any difference in rounding between the two shaders.
+    shadow.depthBiasConstant = 1.0f;
+    shadow.depthBiasSlope = 1.0f;
     shadow.debugName = "terrain shadows";
     shadow_ = device.CreateGraphicsPipeline(shadow);
     // The original's water: blended by its alpha, both sides, depth written (so what draws after

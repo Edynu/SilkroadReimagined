@@ -825,17 +825,18 @@ bool WorldScreen::RayHitsStage(float screenX, float screenY, float width, float 
 
 bool WorldScreen::Occluded(float cursorX, float cursorY, float width, float height, float distance) const {
     // The depth read where the cursor is now (within a few pixels: a mouse that moved since gives no answer), not the sky.
-    if (!probe_.valid || width <= 0.0f || height <= 0.0f || probe_.depth >= 0.99999f) return false;
+    if (!probe_.valid || width <= 0.0f || height <= 0.0f || probe_.depth <= gfx::kFarDepth) return false;
     if (std::abs(probe_.x - cursorX) > 4.0f || std::abs(probe_.y - cursorY) > 4.0f) return false;
-    // That depth back to a point (the projection of Pick), and its distance along the cursor's ray from its near point.
+    // That depth back to a point (the scene's projection: its depth reversed, sr/gfx/Depth.h), and its distance along the
+    // cursor's ray from its near point.
     const glm::vec3 eye(camera_.targetX, camera_.targetY, camera_.targetZ);
     const glm::vec3 dir(std::cos(camera_.pitch) * std::sin(camera_.yaw), std::sin(camera_.pitch), std::cos(camera_.pitch) * std::cos(camera_.yaw));
     const glm::mat4 view = glm::lookAt(eye, eye + dir, glm::vec3(0, 1, 0));
-    glm::mat4 proj = glm::perspective(camera_.fovY, width / height, camera_.nearZ > 0 ? camera_.nearZ : 1.0f, camera_.farZ > 0 ? camera_.farZ : 6000.0f);
+    glm::mat4 proj = gfx::ScenePerspective(camera_.fovY, width / height, camera_.nearZ > 0 ? camera_.nearZ : 1.0f, camera_.farZ > 0 ? camera_.farZ : 6000.0f);
     proj[1][1] *= -1.0f;
     const glm::mat4 inverse = glm::inverse(proj * view);
     const float nx = probe_.x / width * 2.0f - 1.0f, ny = probe_.y / height * 2.0f - 1.0f;
-    glm::vec4 nearPoint = inverse * glm::vec4(nx, ny, 0.0f, 1.0f), drawn = inverse * glm::vec4(nx, ny, probe_.depth, 1.0f);
+    glm::vec4 nearPoint = inverse * glm::vec4(nx, ny, gfx::kNearDepth, 1.0f), drawn = inverse * glm::vec4(nx, ny, probe_.depth, 1.0f);
     nearPoint /= nearPoint.w;
     drawn /= drawn.w;
     const float drawnDistance = glm::length(glm::vec3(drawn) - glm::vec3(nearPoint));
@@ -917,11 +918,12 @@ bool WorldScreen::Project(const game::proto::WorldPosition& p, float lift, float
 
 bool WorldScreen::Project(const game::proto::WorldPosition& p, float lift, float width, float height, float& x, float& y, float& depth) const {
     if (width <= 0.0f || height <= 0.0f) return false;
-    // The view and projection of Pick, forward.
+    // The view of Pick, forward, and the scene's projection: the depth reversed (sr/gfx/Depth.h), as the names' test
+    // reads the scene's.
     const glm::vec3 eye(camera_.targetX, camera_.targetY, camera_.targetZ);
     const glm::vec3 dir(std::cos(camera_.pitch) * std::sin(camera_.yaw), std::sin(camera_.pitch), std::cos(camera_.pitch) * std::cos(camera_.yaw));
     const glm::mat4 view = glm::lookAt(eye, eye + dir, glm::vec3(0, 1, 0));
-    glm::mat4 proj = glm::perspective(camera_.fovY, width / height, camera_.nearZ > 0 ? camera_.nearZ : 1.0f, camera_.farZ > 0 ? camera_.farZ : 6000.0f);
+    glm::mat4 proj = gfx::ScenePerspective(camera_.fovY, width / height, camera_.nearZ > 0 ? camera_.nearZ : 1.0f, camera_.farZ > 0 ? camera_.farZ : 6000.0f);
     proj[1][1] *= -1.0f;
     const glm::vec4 clip = proj * view * glm::vec4(OriginRelative(p) + glm::vec3(0.0f, lift, 0.0f), 1.0f);
     if (clip.w <= 0.1f) return false;

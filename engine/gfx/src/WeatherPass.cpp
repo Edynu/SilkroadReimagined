@@ -44,6 +44,7 @@ bool WeatherPass::Init(rhi::Device& device, rhi::Format color, rhi::Format depth
     desc.blend = rhi::BlendMode::AlphaBlend;
     desc.depthTest = true;
     desc.depthWrite = false;
+    desc.reversedDepth = true; // the scene's (sr/gfx/Depth.h)
     desc.debugName = "weather";
     particles_ = device.CreateGraphicsPipeline(desc);
     // The flash: over everything, source x alpha + destination x source colour.

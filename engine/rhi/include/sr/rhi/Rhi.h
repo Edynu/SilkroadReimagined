@@ -163,6 +163,9 @@ struct GraphicsPipelineDesc {
     CullMode cull = CullMode::None;
     bool depthTest = false;
     bool depthWrite = false;
+    // Reversed depth (1 at the near plane, 0 at the far; the scene's views): nearer is greater, the test passes on
+    // greater or equal. Otherwise less or equal.
+    bool reversedDepth = false;
     bool wireframe = false;
     Format colorFormat = Format::Unknown; // Unknown = the swapchain format
     Format depthFormat = Format::Unknown; // Unknown = no depth attachment

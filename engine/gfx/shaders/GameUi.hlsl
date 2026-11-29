@@ -57,7 +57,7 @@ float4 PSMain(VSOutput input) : SV_Target {
     if (pc.depthIndex != 0) {
         float2 screenUv = input.position.xy * pc.scale * 0.5;
         float scene = gTextures[NonUniformResourceIndex(pc.depthIndex)].SampleLevel(gSamplers[3], screenUv, 0).r;
-        if (pc.depth > scene + 0.00002) discard;
+        if (pc.depth < scene - 0.00002) discard; // the reversed depth (sr/gfx/Depth.h): the scene nearer
     }
     return c * input.color;
 }

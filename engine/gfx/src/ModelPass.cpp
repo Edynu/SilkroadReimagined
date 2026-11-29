@@ -37,6 +37,7 @@ bool ModelPass::Init(rhi::Device& device, rhi::Format color, rhi::Format depth, 
     desc.fragmentEntry = "PSMain";
     desc.depthTest = true;
     desc.depthWrite = true;
+    desc.reversedDepth = true; // the scene's (sr/gfx/Depth.h)
     desc.colorFormat = color;
     desc.depthFormat = depth;
     desc.debugName = "streamed models";

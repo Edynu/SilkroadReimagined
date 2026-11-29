@@ -119,6 +119,8 @@ bool WorldPass::Init(rhi::Device& device, rhi::Format color, rhi::Format depth, 
     draw.depthFormat = depth;
     draw.debugName = "world";
     draw.cull = rhi::CullMode::Back; // as the terrain: the original culls counter-clockwise
+    // The scene's views reversed (sr/gfx/Depth.h); the depth-only ones (the shadow maps, the audio cubes) standard.
+    draw.reversedDepth = !limits.depthOnly;
     if (limits.depthOnly) {
         // Shadow casters: both sides (thin walls and roofs leave no light leaks), biased by slope.
         // Solid parts (bucket 0) without a fragment shader; cut-out and fading ones (bucket 1)

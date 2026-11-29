@@ -18,6 +18,7 @@
 #include "kAudioCubeComputeShader.spv.h"
 #endif
 #include "sr/core/Trace.h"
+#include "sr/gfx/Depth.h"
 
 namespace sr::client {
 
@@ -44,9 +45,9 @@ glm::mat4 ViewProj(const OrbitCamera& c, float aspect, glm::vec3& eye, glm::mat4
     // fortress both fit the depth range.
     const float nearZ = c.nearZ > 0 ? c.nearZ : std::max(0.05f, c.distance * 0.01f);
     const float farZ = c.farZ > 0 ? c.farZ : c.distance * 20.0f + 1000.0f;
-    glm::mat4 proj = glm::perspective(c.fovY, aspect, nearZ, farZ);
+    glm::mat4 proj = gfx::ScenePerspective(c.fovY, aspect, nearZ, farZ); // reversed depth (sr/gfx/Depth.h)
     proj[1][1] *= -1.0f; // Vulkan's y points down
-    // The sky: centred on the camera, out to 5,000,000 (the original's far plane for it).
+    // The sky: centred on the camera, out to 5,000,000 (the original's far plane for it); drawn without depth.
     glm::mat4 skyProj = glm::perspective(c.fovY, aspect, 10.0f, 5000000.0f);
     skyProj[1][1] *= -1.0f;
     sky = skyProj * glm::mat4(glm::mat3(view));
@@ -68,13 +69,13 @@ void ReflectionViewProj(const glm::mat4& view, glm::mat4 proj, const glm::mat4& 
     // The plane in the mirrored camera's space: the side the original keeps (above the water; below it from under it).
     const glm::vec4 plane = underWater ? glm::vec4(0.0f, -1.0f, 0.0f, level) : glm::vec4(0.0f, 1.0f, 0.0f, -level);
     const glm::vec4 c = glm::transpose(glm::inverse(viewR)) * plane;
-    // Lengyel's oblique near plane, for a depth of 0..1: the projection's third row becomes the plane, scaled so the far
-    // corner of the frustum keeps its depth.
+    // Lengyel's oblique near plane, for the reversed depth (1 at the near plane: the near plane is z = w): the
+    // projection's third row becomes the fourth less the plane, scaled so the far corner of the frustum keeps its depth 0.
     const glm::vec4 q = glm::inverse(proj) * glm::vec4(c.x > 0.0f ? 1.0f : (c.x < 0.0f ? -1.0f : 0.0f), c.y > 0.0f ? 1.0f : (c.y < 0.0f ? -1.0f : 0.0f),
-                                                       1.0f, 1.0f);
+                                                       gfx::kFarDepth, 1.0f);
     const float d = glm::dot(c, q);
     if (std::abs(d) > 1e-6f) {
-        const glm::vec4 row = c * (1.0f / d);
+        const glm::vec4 row = glm::vec4(proj[0][3], proj[1][3], proj[2][3], proj[3][3]) - c * (1.0f / d);
         proj[0][2] = row.x;
         proj[1][2] = row.y;
         proj[2][2] = row.z;
@@ -637,7 +638,7 @@ gfx::RenderGraph::Resource SceneRenderer::AddPasses(gfx::RenderGraph& graph, con
             const glm::vec3 centre(camera.targetX, camera.targetY, camera.targetZ);
             const glm::vec3 up = (face == 2 || face == 3) ? glm::vec3(0, 0, 1) : glm::vec3(0, 1, 0);
             const glm::mat4 look = glm::lookAt(centre, centre + kDirs[face], up);
-            glm::mat4 projection = glm::perspective(glm::radians(90.0f), 1.0f, 14.0f, 4000.0f);
+            glm::mat4 projection = gfx::ScenePerspective(glm::radians(90.0f), 1.0f, 14.0f, 4000.0f);
             projection[1][1] *= -1.0f;
             metalProbeViewProj_ = projection * look;
             glm::mat4 skyProjection = glm::perspective(glm::radians(90.0f), 1.0f, 10.0f, 5000000.0f);
@@ -1085,6 +1086,7 @@ void SceneRenderer::Draw(rhi::CommandList& cmd, const SceneView& view, const Orb
     rhi::RenderPassDesc pass;
     pass.color = color_;
     pass.depth = depth_;
+    pass.clearDepth = gfx::kFarDepth; // reversed (sr/gfx/Depth.h)
     std::memcpy(pass.clearColor, view.clearColor.data(), sizeof(pass.clearColor));
     cmd.BeginRenderPass(pass);
     if (view.sky.active) {
@@ -1382,6 +1384,7 @@ void SceneRenderer::DrawReflection(rhi::CommandList& cmd, const SceneView& view)
     rhi::RenderPassDesc pass;
     pass.color = reflection_;
     pass.depth = reflectionDepth_;
+    pass.clearDepth = gfx::kFarDepth;
     pass.loadColor = true;
     cmd.BeginRenderPass(pass);
     if (view.sky.active) {
@@ -1410,6 +1413,7 @@ void SceneRenderer::DrawMetalProbe(rhi::CommandList& cmd, const SceneView& view)
     rhi::RenderPassDesc pass;
     pass.color = metalProbe_;
     pass.depth = metalProbeDepth_;
+    pass.clearDepth = gfx::kFarDepth;
     pass.loadColor = true; // the other faces stay
     cmd.BeginRenderPass(pass);
     const std::uint32_t x = (face % 3) * kMetalFace, y = (face / 3) * kMetalFace;
@@ -1442,6 +1446,7 @@ void SceneRenderer::DrawOverlay(rhi::CommandList& cmd, const SceneView& view) {
     rhi::RenderPassDesc pass;
     pass.color = overlayColor_;
     pass.depth = overlayDepth_;
+    pass.clearDepth = gfx::kFarDepth;
     const float clear[4] = {0, 0, 0, 0}; // what it does not cover shows what is under it
     std::memcpy(pass.clearColor, clear, sizeof(clear));
     cmd.BeginRenderPass(pass);

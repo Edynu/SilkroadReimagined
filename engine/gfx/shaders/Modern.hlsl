@@ -31,6 +31,8 @@ float4x4 ViewProj() { return Matrix(224); }
 
 float4 Sample(uint texture, float2 uv) { return gTextures[NonUniformResourceIndex(texture)].SampleLevel(gSamplers[1], uv, 0); }
 float Depth(float2 uv) { return gTextures[NonUniformResourceIndex(TextureAt(1))].SampleLevel(gSamplers[3], uv, 0).r; }
+// The scene's depth is reversed (sr/gfx/Depth.h: 1 near, 0 far): the sky, drawn without depth, keeps the clear's 0.
+bool IsSky(float depth) { return depth <= 0.0; }
 
 struct VSOutput {
     float4 position : SV_Position;
@@ -54,7 +56,7 @@ float3 WorldAt(float2 uv, float depth) {
 // depth there occlude, fading with distance (params[0]: radius, strength, size of a texel x, y).
 float Occlusion(float2 uv) {
     const float depth = Depth(uv);
-    if (depth >= 0.99999) return 1.0;
+    if (IsSky(depth)) return 1.0;
     const float4 p0 = Param(0);
     const float3 p = WorldAt(uv, depth);
     const float3 px = WorldAt(uv + float2(p0.z, 0), Depth(uv + float2(p0.z, 0)));
@@ -78,7 +80,7 @@ float Occlusion(float2 uv) {
         const float sceneDepth = Depth(suv);
         const float3 hit = WorldAt(suv, sceneDepth);
         const float dist = length(hit - p);
-        if (clip.z / clip.w > sceneDepth + 0.00002 && dist < p0.x * 2.0) occluded += 1.0 - dist / (p0.x * 2.0);
+        if (clip.z / clip.w < sceneDepth - 0.00002 && dist < p0.x * 2.0) occluded += 1.0 - dist / (p0.x * 2.0); // behind it
     }
     return saturate(1.0 - occluded / 8.0 * p0.y);
 }
@@ -113,7 +115,7 @@ float3 Shafts(float2 uv) {
     [loop] for (uint i = 0; i < kSteps; ++i) {
         at += delta;
         if (any(at < 0.0) || any(at > 1.0)) break;
-        if (Depth(at) >= 0.99999) {
+        if (IsSky(Depth(at))) {
             const float2 d = (at - p1.xy) * float2(p1.w, 1.0);
             const float glare = pow(saturate(1.0 - length(d) * 1.8), 3.0);
             light += glare * decay;
@@ -187,7 +189,7 @@ float3 Final(float2 uv) {
     if (p4.w > 0.0) {
         // The rays show in the air around what stands before the sun (over the sky), only faintly
         // over the objects themselves: light streaming through the gaps, not glare over walls.
-        const float overSky = Depth(uv) >= 0.99999 ? 1.0 : 0.22;
+        const float overSky = IsSky(Depth(uv)) ? 1.0 : 0.22;
         const float3 s = max(Sample(TextureAt(4), uv).rgb, 0.0) * overSky;
         c += toLight ? s * 0.7 : s; // light already, added as it is
     }
@@ -196,7 +198,7 @@ float3 Final(float2 uv) {
     const float4 fog = Param(6);
     if (fog.w > 0.0) {
         const float d = Depth(uv);
-        if (d < 0.99999) {
+        if (!IsSky(d)) {
             const float3 eye = Param(5).xyz, p = WorldAt(uv, d);
             const float4 p7 = Param(7);
             const float3 ray = p - eye;
@@ -268,7 +270,7 @@ float4 PSMain(VSOutput input) : SV_Target {
         // The scene's colour, and in alpha its view depth (the water's reflections march over it).
         const float d = Depth(uv);
         const float4 clip = mul(float4(WorldAt(uv, d), 1.0), ViewProj());
-        return float4(Sample(TextureAt(0), uv).rgb, d >= 0.99999 ? 60000.0 : clip.w);
+        return float4(Sample(TextureAt(0), uv).rgb, IsSky(d) ? 60000.0 : clip.w);
     }
     return float4(Final(uv), 1);
 }

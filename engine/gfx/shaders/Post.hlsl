@@ -65,7 +65,7 @@ float4 PSMain(VSOutput input) : SV_Target {
         const float4 p = Point(i);
         if (p.w < 0.5 || any(p.xy < 0.0) || any(p.xy > 1.0)) continue;
         const float depth = gTextures[NonUniformResourceIndex(TextureAt(0))].SampleLevel(gSamplers[3], p.xy, 0).r;
-        if (p.z <= depth) score += i == 0 ? 0.3 : 0.175;
+        if (p.z >= depth) score += i == 0 ? 0.3 : 0.175; // the reversed depth: nothing nearer (greater) there
     }
     const float previous = Sample(TextureAt(1), float2(0.5, 0.5)).r;
     const float next = previous + (score - previous) * min(10.0 * Params().x, 1.0);

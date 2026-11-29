@@ -83,6 +83,7 @@
 #include "sr/assets/Environment.h"
 #include "sr/assets/Terrain.h"
 #include "sr/gfx/AssetStore.h"
+#include "sr/gfx/Depth.h"
 #include "sr/gfx/Effects.h"
 #include "sr/gfx/Environment.h"
 #include "sr/game/GameClock.h"
