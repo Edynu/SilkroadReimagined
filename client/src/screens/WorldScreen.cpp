@@ -280,9 +280,9 @@ void WorldScreen::Exit(ScreenContext& context, FrameSnapshot& snapshot) {
         const gfx::AssetStore::Stats a = context.assets.GetStats();
         const auto mib = [](std::uint64_t bytes) { return static_cast<double>(bytes) / (1024.0 * 1024.0); };
         core::LogInfo("world: {} regions requested, {} released; store: {} assets ({} resident; {} queued, {} loading, {} waiting, {} uploading, "
-                      "{} failed), {:.0f} MiB textures of {:.0f}, geometry {:.0f} of {:.0f} MiB, {} evicted, {} parts untextured",
+                      "{} failed), {:.0f} MiB textures of {:.0f}, geometry {:.0f} of {:.0f} MiB, {} evicted, {} parts untextured, camera meshes {:.1f} MiB",
                       s.requested, s.released, a.live, a.resident, a.queued, a.loading, a.waiting, a.uploading, a.failed, mib(a.textureBytes),
-                      mib(a.textureBudgetBytes), mib(a.geometry.used), mib(a.geometry.capacity), a.evicted, a.untextured);
+                      mib(a.textureBudgetBytes), mib(a.geometry.used), mib(a.geometry.capacity), a.evicted, a.untextured, mib(a.cameraBytes));
         core::LogInfo("world: navigation: {} regions held ({} without a navmesh), {} built, {} object navmeshes in use",
                       s.navigation.ready, s.navigation.missing, s.navigation.built, s.navigation.objectMeshes);
         if (weather_.Falling()) {

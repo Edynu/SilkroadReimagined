@@ -504,8 +504,9 @@ bool DecodeModifierSets(core::BinaryReader& r, std::vector<ResourceData::Modifie
 //   0x0C u32 section offsets[13]: [0] material sets, [1] meshes
 //   0x40 u16 kind0, u16 kind1, string name
 //   [0]  u32 count, per set: u32 id, string .bmt path
-//   [1]  u32 count, per mesh: string .bms path; some resources put a u32 before
-//        every path except the first, recognisable because the plain read is not a .bms path
+//   0x2C (word 8) flags, not an offset: bit 0, the mesh list carries the meshes' camera switches
+//   [1]  u32 count, per mesh: string .bms path, (flags bit 0) u32 its camera switch (0: the camera passes
+//        through it); every list ends exactly where the next section starts (407 of the 1.188 files carry the switches)
 bool DecodeBsr(std::span<const std::byte> file, ResourceData& out, std::string& error) {
     out = ResourceData{};
     core::BinaryReader r(file);
@@ -540,18 +541,15 @@ bool DecodeBsr(std::span<const std::byte> file, ResourceData& out, std::string& 
         return false;
     }
     const auto isMesh = [](const std::string& p) { return core::NormalizeAssetPath(p).ends_with(".bms"); };
+    out.meshFlags = sections[8];
+    const bool switches = (out.meshFlags & 1u) != 0;
     for (std::uint32_t i = 0; i < meshCount && r.Ok(); ++i) {
-        const std::size_t at = r.Offset();
         std::string path = r.CountedString();
-        if (!isMesh(path)) {
-            r = core::BinaryReader(file, at);
-            r.U32();
-            path = r.CountedString();
-            if (!isMesh(path)) {
-                error = "mesh entry is not a .bms path";
-                return false;
-            }
+        if (!r.Ok() || !isMesh(path)) {
+            error = "mesh entry is not a .bms path";
+            return false;
         }
+        if (switches) out.meshCamera.push_back(r.U32() != 0 ? 1 : 0);
         out.meshPaths.push_back(std::move(path));
     }
 
@@ -905,6 +903,7 @@ bool AppendResource(const FileSystem& fs, const std::string& path, ModelData& ou
     for (std::size_t i = 0; i < resource.meshPaths.size(); ++i) {
         const std::size_t before = out.parts.size();
         AppendMesh(fs, resource.meshPaths[i], materialSets, out, firstBounds, static_cast<int>(i));
+        if (out.parts.size() > before) out.parts.back().camera = resource.StopsCamera(i);
         if (out.parts.size() > before && !resource.modifierSets.empty()) {
             out.parts.back().ambient = PartAmbientLook(resource, out.parts.back().materialIndex);
         }

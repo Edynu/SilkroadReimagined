@@ -545,6 +545,12 @@ void PlayScreen::GuildScript(ScreenContext& context) {
     } else if (verb == "exp") {
         // exp:N: a developer's experience (SroGame --dev-commands; a level reached for the quests given by level).
         session.SendGame(proto::DevExperience::kId, proto::Encode(proto::DevExperience{std::strtoull(arg.c_str(), nullptr, 10), 0}));
+    } else if (verb == "camera") {
+        // camera:PITCH,DISTANCE[,YAW]: the follow camera put there (as --camera-view), its collision logged.
+        const int n = std::sscanf(arg.c_str(), "%f,%f,%f", &viewPitch_, &viewDistance_, &viewYaw_);
+        viewGiven_ = n >= 2;
+        viewYawGiven_ = n == 3;
+        if (!viewGiven_) core::LogWarning("game: --guild {}: expected camera:PITCH,DISTANCE[,YAW]", step);
     } else if (verb == "goto-place") {
         // goto-place:REGION,X,Z[,Y]: a developer's teleport to that place (REGION decimal or 0x..; a dungeon's needs Y).
         char region[16]{};

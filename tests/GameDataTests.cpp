@@ -160,6 +160,7 @@ TEST_CASE("every mesh, material set and resource decodes") {
     std::map<std::string, int> ok, failed;
     std::size_t skinned = 0, lightmapped = 0, parts = 0, partsWithMaterial = 0, brokenInGameData = 0;
     std::size_t withNavMesh = 0, navCells = 0, meshed = 0, boxed = 0;
+    std::size_t switched = 0, cameraOn = 0, cameraOff = 0; // the meshes' camera switches
     int navFailed = 0;
     for (const std::string& path : fs.ListFiles()) {
         const std::string key = sr::core::NormalizeAssetPath(path);
@@ -197,6 +198,11 @@ TEST_CASE("every mesh, material set and resource decodes") {
                 ++meshed;
                 boxed += resource.box.min[0] <= resource.box.max[0] ? 1 : 0;
             }
+            if (decoded && (resource.meshFlags & 1u) != 0) {
+                ++switched;
+                CHECK(resource.meshCamera.size() == resource.meshPaths.size());
+                for (std::uint8_t on : resource.meshCamera) (on != 0 ? cameraOn : cameraOff) += 1;
+            }
             // Effect-only resources (sunbeams, lamps, empty.bsr) have no meshes.
             if (decoded && !resource.meshPaths.empty()) {
                 ModelData model;
@@ -224,6 +230,11 @@ TEST_CASE("every mesh, material set and resource decodes") {
     // The posed box (section 7 after the navmesh path): in all but 8 (those keep their meshes' box).
     CHECK(meshed == 5519);
     CHECK(boxed == 5511);
+    // The meshes' camera switches (header word 8 bit 0, a u32 after every mesh path): 407 resources, 646 meshes the
+    // camera passes through (grass, weeds, some trees' leaves, Jangan's bridge parts), the rest stopping it.
+    CHECK(switched == 407);
+    CHECK(cameraOn == 1934);
+    CHECK(cameraOff == 646);
     CHECK(skinned == 4118);
     CHECK(lightmapped == 4062);
     // Resources naming files the archives lack: 16 summer-event decorations, a test field, a Jupiter

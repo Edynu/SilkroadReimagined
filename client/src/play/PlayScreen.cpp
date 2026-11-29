@@ -214,6 +214,12 @@ void PlayScreen::Enter(ScreenContext& context) {
         lines = bar == std::string::npos ? std::string() : lines.substr(bar + 1);
     }
     clickAround_ = float(context.config.GetDouble("click-around", 0.0));
+    if (const std::string view = context.config.GetString("camera-view", ""); !view.empty()) {
+        const int n = std::sscanf(view.c_str(), "%f,%f,%f", &viewPitch_, &viewDistance_, &viewYaw_);
+        viewGiven_ = n >= 2;
+        viewYawGiven_ = n == 3;
+        if (!viewGiven_) core::LogWarning("--camera-view {}: expected pitch,distance[,yaw]", view);
+    }
     const std::string click = context.config.GetString("click", "");
     if (!click.empty() && std::sscanf(click.c_str(), "%f,%f", &clickX_, &clickY_) != 2) core::LogWarning("--click {}: expected fx,fy", click);
     clickAfter_ = context.config.GetDouble("click-after", 0.0);
@@ -5045,6 +5051,14 @@ void PlayScreen::FollowCamera() {
         at.y += shake_.offset[1];
         at.z += shake_.offset[2];
     }
+    if (viewGiven_ && shown_) {
+        // --camera-view or a script's camera step: the camera put there; its collision logged a moment later.
+        cameraPitch_ = std::clamp(viewPitch_, -kCameraPitchLimit, kCameraPitchLimit);
+        cameraDistance_ = std::clamp(viewDistance_, 10.0f, kCameraFarthest);
+        if (viewYawGiven_) cameraYaw_ = viewYaw_;
+        viewGiven_ = false;
+        viewReport_ = 60;
+    }
     const core::Sight sight = Sight();
     lastSight_ = sight; // the quarter view keeps the pitch it had (the original's leaves it)
     // Third person: the camera behind the character's heading at all times (the original's view 1).
@@ -5090,23 +5104,33 @@ void PlayScreen::FollowCamera() {
         const float from = std::max(150.0f, cameraDistance_);
         wanted = std::min(cameraDistance_, (1.0f - std::sin(1.5707964f * u)) * (from - 40.0f) + 40.0f);
     }
-    // The world between the point and the camera pulls it in, 5 units short of the hit (the
-    // original's); it eases back out when the way clears.
+    // The world between the point and the camera pulls it in (the original's, docs/re/12-world.md 3): a segment from 5
+    // units out along the way back to the wanted distance, against the ground and the water (outdoors) and every drawn
+    // triangle of the map objects' meshes from either side (a dungeon: its current block's alone), the camera 5 units
+    // short of the nearest hit. Ours: the wheel's 300, and the spring: in at once, eased back out when the way clears.
     float distance = wanted;
-    if (world_) {
+    if (world_ && wanted > 5.0f) {
         const float fx = std::cos(cameraPitch_) * std::sin(cameraYaw_), fy = -std::sin(cameraPitch_), fz = std::cos(cameraPitch_) * std::cos(cameraYaw_);
-        const float origin[3] = {at.x, lookY, at.z};
         const float back[3] = {-fx, -fy, -fz};
-        game::NavHit hit;
-        if (world_->Navigation().Ray(at.region, origin, back, wanted, hit)) distance = std::clamp(hit.distance - 5.0f, 5.0f, wanted);
-        // The spring (ours): never inside an object either; in front of the box it would stand in, 5 units short, and
-        // back out (cameraShown_ below) when the way clears.
+        const float reach = wanted - 5.0f;
+        float hitAt = wanted; // from the point
+        if (!world_->InDungeon()) {
+            const float origin[3] = {at.x + back[0] * 5.0f, lookY + back[1] * 5.0f, at.z + back[2] * 5.0f};
+            game::NavHit hit;
+            if (world_->Navigation().Ray(at.region, origin, back, reach, hit, false)) hitAt = std::min(hitAt, 5.0f + hit.distance);
+        }
         const glm::vec3 point(at.x + float((at.region & 0xFF) - originX_) * assets::kRegionSize, lookY,
                               at.z + float((at.region >> 8) - originY_) * assets::kRegionSize);
-        const glm::vec3 eye = point + glm::vec3(back[0], back[1], back[2]) * distance;
-        if (const float limit = world_->CameraLimit(point, eye); limit < 1.0f) distance = std::clamp(limit * distance - 5.0f, 5.0f, distance);
+        const glm::vec3 way(back[0], back[1], back[2]);
+        float t = 1.0f;
+        if (world_->CameraHit(point + way * 5.0f, point + way * wanted, t)) hitAt = std::min(hitAt, 5.0f + t * reach);
+        if (hitAt < wanted) distance = std::clamp(hitAt - 5.0f, 5.0f, wanted);
     }
     cameraShown_ = distance < cameraShown_ ? distance : cameraShown_ + (distance - cameraShown_) * std::min(1.0f, cameraDt_ * 4.0f);
+    if (viewReport_ > 0 && --viewReport_ == 0) {
+        core::LogInfo("game: camera: pitch {:.2f}, yaw {:.2f}: wanted {:.1f}, the world's collision {:.1f}, shown {:.1f}{}", cameraPitch_, cameraYaw_,
+                      wanted, distance, cameraShown_, world_ && world_->InDungeon() ? " (in a dungeon)" : "");
+    }
     // A key at the look point, `distance` behind it along (pitch, yaw); positive pitch looks down.
     const assets::CameraKey key = MakeKey(0.0f, at.region & 0xFF, at.region >> 8, at.x, lookY, at.z, cameraPitch_, cameraYaw_, cameraShown_);
     ApplyCameraKey(*world_, key, originX_, originY_);

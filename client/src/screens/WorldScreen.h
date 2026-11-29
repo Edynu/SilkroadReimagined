@@ -115,10 +115,15 @@ public:
         camera_.pitch = pitch;
         cameraPlaced_ = true;
     }
-    // The follow camera's spring (ours): how far along the segment from `from` (the character's chest) to `to` (the eye
-    // it wants; origin-relative) the eye may go without standing inside an object's box (1: all the way;
-    // WorldStreamer::CameraLimit).
-    float CameraLimit(const glm::vec3& from, const glm::vec3& to) const { return assets_ != nullptr ? streamer_.CameraLimit(*assets_, from, to) : 1.0f; }
+    // The follow camera's collision with what is drawn (the original's; docs/re/12-world.md 3): the segment from -> to
+    // (origin-relative) against the map objects' drawn triangles outdoors (WorldStreamer::CameraHit), in a dungeon
+    // against the current block's (DungeonScene::CameraHit); `t` the nearest crossing as a share of the way. False:
+    // none. The ground and the water are the navigation's (NavWorld::Ray).
+    bool CameraHit(const glm::vec3& from, const glm::vec3& to, float& t) const {
+        if (assets_ == nullptr) return false;
+        if (dungeon_) return dungeon_->Ready() && dungeon_->Error().empty() && dungeon_->CameraHit(*assets_, from, to, t);
+        return streamer_.CameraHit(*assets_, from, to, t);
+    }
     // Every region the camera wants, and its objects, resident (or failed).
     bool Settled() const { return settled_; }
     // A dungeon is shown (the origin region is one); its region.

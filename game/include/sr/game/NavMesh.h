@@ -212,7 +212,9 @@ public:
     // The nearest surface the ray meets within `maxLength` (the client picks with 1000), among the
     // 3 x 3 regions around `region`: the terrain as walked (with walkable water) and the instances'
     // triangles. `origin` is relative to `region`, `direction` of unit length. In a dungeon: its floors.
-    bool Ray(std::uint16_t region, const float origin[3], const float direction[3], float maxLength, NavHit& hit) const;
+    // `objects` false: the terrain and the water alone (the follow camera's ground; it meets the objects' drawn meshes).
+    bool Ray(std::uint16_t region, const float origin[3], const float direction[3], float maxLength, NavHit& hit,
+             bool objects = true) const;
 
 private:
     std::unordered_set<std::uint64_t> blockingZones_; // the placed objects standing in the way (SetZoneBlocks): layer << 32 | key

@@ -63,6 +63,10 @@ public:
     bool Settled(const gfx::AssetStore& assets) const;
     float Progress(const gfx::AssetStore& assets) const;
     std::size_t Shown() const { return shown_.size(); }
+    // The follow camera's collision in a dungeon (the original's): the segment from -> to (dungeon space) against the
+    // current block's own model alone (not its objects, nor the other blocks), every drawn triangle whose camera switch
+    // is on; `t` the nearest crossing as a share of the way. False: none (or the block's model not in yet).
+    bool CameraHit(const gfx::AssetStore& assets, const glm::vec3& from, const glm::vec3& to, float& t) const;
     std::size_t Instances() const;
     std::size_t Models() const { return models_.size(); }
     // Takes every instance out and gives the models back.

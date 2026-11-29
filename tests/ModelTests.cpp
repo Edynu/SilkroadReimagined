@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 
+#include "sr/assets/CameraMesh.h"
 #include "sr/assets/Model.h"
 
 using namespace sr::assets;
@@ -216,4 +217,109 @@ TEST_CASE("DecodeBmt resolves texture names against the material folder") {
 
     w.U8(0); // trailing garbage must be rejected
     CHECK_FALSE(DecodeBmt(w.bytes, "a.bmt", materials, error));
+}
+
+namespace {
+
+// A resource of two meshes; with `switches` its header word 8 has bit 0 and each path is followed by its camera switch.
+std::vector<std::byte> MakeBsrWithSwitches(bool switches) {
+    Writer w;
+    w.Raw("JMXVRES 0109", 12);
+    for (int i = 0; i < 13; ++i) w.U32(0); // section offsets, patched below
+    w.PatchU32(12 + 8 * 4, switches ? 1u : 0u);
+    w.U16(0x20); w.U16(0);
+    w.Str("two meshes");
+    w.PatchU32(12 + 0 * 4, static_cast<std::uint32_t>(w.bytes.size()));
+    w.U32(0); // no material sets
+    w.PatchU32(12 + 1 * 4, static_cast<std::uint32_t>(w.bytes.size()));
+    w.U32(2);
+    w.Str("prim\\mesh\\wall.bms");
+    if (switches) w.U32(1);
+    w.Str("prim\\mesh\\grass.bms");
+    if (switches) w.U32(0);
+    return w.bytes;
+}
+
+// A quad in the plane z = `z`, x and y from -10 .. 10 and 0 .. 20; its diagonal runs from (-10, 0) to (10, 20).
+ModelPart Quad(float z, bool camera) {
+    ModelPart part;
+    part.camera = camera;
+    const float corners[4][2] = {{-10, 0}, {10, 0}, {10, 20}, {-10, 20}};
+    for (const auto& c : corners) {
+        MeshVertex v{};
+        v.position[0] = c[0];
+        v.position[1] = c[1];
+        v.position[2] = z;
+        part.mesh.vertices.push_back(v);
+    }
+    part.mesh.indices = {0, 1, 2, 0, 2, 3};
+    return part;
+}
+
+} // namespace
+
+TEST_CASE("DecodeBsr reads the meshes' camera switches when header word 8 asks for them") {
+    ResourceData resource;
+    std::string error;
+    REQUIRE_MESSAGE(DecodeBsr(MakeBsrWithSwitches(true), resource, error), error);
+    CHECK(resource.meshFlags == 1);
+    REQUIRE(resource.meshPaths.size() == 2);
+    CHECK(resource.meshPaths[1] == "prim\\mesh\\grass.bms");
+    REQUIRE(resource.meshCamera.size() == 2);
+    CHECK(resource.StopsCamera(0));
+    CHECK_FALSE(resource.StopsCamera(1));
+
+    // Without the bit there are none, and every mesh stops the camera.
+    REQUIRE_MESSAGE(DecodeBsr(MakeBsrWithSwitches(false), resource, error), error);
+    CHECK(resource.meshPaths.size() == 2);
+    CHECK(resource.meshCamera.empty());
+    CHECK(resource.StopsCamera(0));
+    CHECK(resource.StopsCamera(1));
+}
+
+TEST_CASE("A camera mesh meets a segment on the switched-on meshes' triangles from either side, the nearest first") {
+    ModelData model;
+    model.parts.push_back(Quad(10.0f, true));
+    model.parts.push_back(Quad(5.0f, false)); // grass: the camera passes through it
+    const CameraMesh mesh = BuildCameraMesh(model);
+    REQUIRE(mesh.parts.size() == 1);
+    CHECK(mesh.indices.size() == 6);
+    CHECK(mesh.box.min[2] == doctest::Approx(10.0f));
+
+    // Through the seam of its two triangles (the point (0, 10) lies on the diagonal), from the front and the back.
+    const float a[3] = {0, 10, 0}, b[3] = {0, 10, 20};
+    float best = 1.0f;
+    CHECK(mesh.Segment(a, b, best));
+    CHECK(best == doctest::Approx(0.5f));
+    best = 1.0f;
+    CHECK(mesh.Segment(b, a, best));
+    CHECK(best == doctest::Approx(0.5f));
+    // A nearer one already found stays; a segment beside it or short of it meets nothing.
+    best = 0.3f;
+    CHECK_FALSE(mesh.Segment(a, b, best));
+    CHECK(best == doctest::Approx(0.3f));
+    const float c[3] = {15, 10, 0}, d[3] = {15, 10, 20}, e[3] = {0, 10, 8};
+    best = 1.0f;
+    CHECK_FALSE(mesh.Segment(c, d, best));
+    CHECK_FALSE(mesh.Segment(a, e, best));
+
+    // A second wall nearer the start wins.
+    model.parts.push_back(Quad(2.0f, true));
+    const CameraMesh two = BuildCameraMesh(model);
+    REQUIRE(two.parts.size() == 2);
+    best = 1.0f;
+    CHECK(two.Segment(a, b, best));
+    CHECK(best == doctest::Approx(0.1f));
+
+    // Nothing switched on: nothing to meet.
+    ModelData grass;
+    grass.parts.push_back(Quad(5.0f, false));
+    CHECK(BuildCameraMesh(grass).Empty());
+
+    float enter = -1.0f;
+    CHECK(SegmentEntersBox(a, b, two.box, enter));
+    CHECK(enter == doctest::Approx(0.1f));
+    const float inside[3] = {0, 10, 6};
+    CHECK(SegmentEntersBox(inside, b, two.box, enter));
+    CHECK(enter == 0.0f);
 }

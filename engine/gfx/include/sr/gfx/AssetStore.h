@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "sr/assets/Animation.h"
+#include "sr/assets/CameraMesh.h"
 #include "sr/assets/Model.h"
 #include "sr/assets/Texture.h"
 #include "sr/core/AssetTable.h"
@@ -137,9 +138,10 @@ struct ModelInfo {
     // The body's box: its .bsr's posed box (the original's body height and pick box: a raven's at its hover, not its
     // bind pose on the ground), else `bounds`.
     assets::Bounds bodyBox;
-    // Ours: the box of its solid parts alone (neither cut out nor blended: a tree's trunk, not its leaves), what the follow
-    // camera is kept out of; min above max when it has none.
-    assets::Bounds solidBounds{{1.0f, 1.0f, 1.0f}, {-1.0f, -1.0f, -1.0f}};
+    // What the follow camera collides with (assets::CameraMesh: the original's, every drawn triangle of the meshes whose
+    // camera switch is on). Kept for map objects and dungeon blocks alone; null for characters, pets, items and outfits
+    // (the original's camera never meets those) and when no mesh stops it.
+    std::shared_ptr<const assets::CameraMesh> camera;
     std::shared_ptr<const assets::SkeletonData> skeleton; // null for static objects
     // A worn item's own bones the wearer lacks (assets::ModelData::Socket): where they stand
     // relative to their parent bone's posed transform (column-major 4 x 4: the parent's posed
@@ -234,6 +236,7 @@ public:
         std::uint64_t evicted = 0;         // assets evicted so far
         std::size_t untextured = 0;        // opaque parts of resources (.bsr, outfits) made resident without a texture (grey)
         std::uint64_t decodedBytes = 0;    // file bytes decoded so far
+        std::uint64_t cameraBytes = 0;     // the resident models' camera meshes (ModelInfo::camera; memory, not GPU)
         GeometryPool::Stats geometry;
     };
     // Walks every asset: for tools, not every frame.

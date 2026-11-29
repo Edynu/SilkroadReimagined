@@ -1200,6 +1200,12 @@ private:
     std::string selectPlayer_; // --select-player NAME: selected once in sight (the scripted casts' target)
     float berserkAfter_ = -1.0f; // --berserk-after S: the berserk request then
     float clickX_ = -1, clickY_ = -1; // --click fx,fy: one click there (fractions of the screen)
+    // --camera-view pitch,distance[,yaw]: the follow camera put there (radians, units; yaw absolute) once the world is
+    // shown (tests of the camera's collision: a steep look down from far in a dungeon, a wall behind the character).
+    // A script's camera:PITCH,DISTANCE[,YAW] step the same. Its collision is logged a moment after (viewReport_ frames).
+    float viewPitch_ = 0, viewDistance_ = 0, viewYaw_ = 0;
+    bool viewGiven_ = false, viewYawGiven_ = false;
+    int viewReport_ = 0;
     // --click-around S: a click about the character every S seconds, each checked for its walk.
     float clickAround_ = 0, aroundWait_ = 0;
     double aroundCheck_ = 0;

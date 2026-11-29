@@ -5,6 +5,7 @@ add_library(sr_assets STATIC
     src/Texture.cpp
     src/Effect.cpp
     src/Model.cpp
+    src/CameraMesh.cpp
     src/Animation.cpp
     src/Terrain.cpp
     src/NavMesh.cpp

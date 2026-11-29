@@ -9,6 +9,7 @@
 #include "sr/core/Trace.h"
 #include "sr/game/NavDungeon.h"
 #include "world/AttachedEffects.h"
+#include "world/CameraCollision.h"
 
 namespace sr::client {
 
@@ -169,6 +170,20 @@ void DungeonScene::Show(gfx::AssetStore& assets, std::int32_t current, std::vect
         if (b < data.blocks.size() && !std::binary_search(shown_.begin(), shown_.end(), b)) AddBlock(assets, b, commands, handles);
     }
     shown_ = std::move(wanted);
+}
+
+bool DungeonScene::CameraHit(const gfx::AssetStore& assets, const glm::vec3& from, const glm::vec3& to, float& t) const {
+    if (current_ < 0) return false;
+    const auto block = blocks_.find(static_cast<std::uint32_t>(current_));
+    if (block == blocks_.end() || block->second.models.empty()) return false;
+    const auto model = models_.find(block->second.models.front()); // the block's own (AddBlock adds it first)
+    if (model == models_.end()) return false;
+    const std::shared_ptr<const gfx::ModelInfo> info = assets.Model(model->second.id);
+    if (!info || !info->camera) return false;
+    float best = 1.0f;
+    if (!CameraHitModel(*info->camera, block->second.worlds.front(), from, to, best)) return false;
+    t = best;
+    return true;
 }
 
 void DungeonScene::Light(SceneView& scene) const {

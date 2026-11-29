@@ -127,11 +127,10 @@ public:
     static constexpr int kNearRing = 2;
     static constexpr int kNavigationRing = 3;
 
-    // The follow camera's spring (ours, 2026-11-13: the user's ask; the original only pulls the camera in before the
-    // floors): the fraction of the segment from `from` (the character's chest) to `to` (the eye)
-    // before it enters the box of a placed object that would hold the eye (1: none would). An object whose box holds
-    // `from` (the floor or the hall the character stands in) never stops it. Origin-relative.
-    float CameraLimit(const gfx::AssetStore& assets, const glm::vec3& from, const glm::vec3& to) const;
+    // The follow camera's collision with the map objects (the original's): the segment from -> to (origin-relative)
+    // against every placed object's drawn triangles whose camera switch is on (world/CameraCollision.h); `t` the
+    // nearest crossing as a share of the way. False: none.
+    bool CameraHit(const gfx::AssetStore& assets, const glm::vec3& from, const glm::vec3& to, float& t) const;
 
 private:
     struct Region {

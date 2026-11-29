@@ -482,22 +482,24 @@ void AssetStore::LoadModel(AssetId id, Record& r) {
                 core::LogInfo("assets: {} glows ({})", part.meshPath, g.texture);
             }
         }
-        // A plant sways its leaves alone (cut out or blended), never its trunk; the camera keeps out of its solid parts alone.
-        const bool seeThrough = (p.materialFlags & (kMaterialAlphaTest | kMaterialBlended)) != 0;
-        if (!seeThrough) {
-            p.materialFlags &= ~kMaterialFoliage;
-            assets::Bounds& s = info->solidBounds;
-            const bool first = s.min[0] > s.max[0];
-            for (int k = 0; k < 3; ++k) {
-                s.min[k] = first ? mesh.bounds.min[k] : std::min(s.min[k], mesh.bounds.min[k]);
-                s.max[k] = first ? mesh.bounds.max[k] : std::max(s.max[k], mesh.bounds.max[k]);
-            }
-        }
+        // A plant sways its leaves alone (cut out or blended), never its trunk.
+        if ((p.materialFlags & (kMaterialAlphaTest | kMaterialBlended)) == 0) p.materialFlags &= ~kMaterialFoliage;
         info->triangles += p.indexCount / 3;
         info->parts.push_back(std::move(p));
         pending->boneRemap.push_back(std::move(remap));
     }
     if (info->parts.empty()) return Fail(r, "no meshes");
+    // The follow camera's collision, kept for map objects and dungeon blocks alone (the original's camera meets
+    // nothing else): never for an outfit or a character's, pet's, item's or avatar's resource.
+    {
+        const std::string key = core::NormalizeAssetPath(r.path);
+        const bool actor = r.path.find('|') != std::string::npos || key.starts_with("res\\char\\") || key.starts_with("res\\cos\\") ||
+                           key.starts_with("res\\item\\") || key.starts_with("res\\avatar\\");
+        if (!actor) {
+            assets::CameraMesh camera = assets::BuildCameraMesh(model);
+            if (!camera.Empty()) info->camera = std::make_shared<const assets::CameraMesh>(std::move(camera));
+        }
+    }
     info->bounds = model.bounds;
     info->bodyBox = model.resource.box.min[0] <= model.resource.box.max[0] ? model.resource.box : model.bounds;
     info->animationPaths = model.animationPaths;
@@ -1013,7 +1015,13 @@ AssetStore::Stats AssetStore::GetStats() const {
         case AssetState::Loading: ++s.loading; break;
         case AssetState::Waiting: ++s.waiting; break;
         case AssetState::Uploading: ++s.uploading; break;
-        case AssetState::Resident: ++s.resident; break;
+        case AssetState::Resident:
+            ++s.resident;
+            if (r.kind == AssetKind::Model) {
+                std::lock_guard lock(payloadMutex_);
+                if (r.model && r.model->camera) s.cameraBytes += r.model->camera->Bytes();
+            }
+            break;
         case AssetState::Failed: ++s.failed; break;
         }
     }

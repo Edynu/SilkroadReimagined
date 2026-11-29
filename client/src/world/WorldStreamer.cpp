@@ -7,6 +7,7 @@
 #include "sr/core/Log.h"
 #include "sr/core/Trace.h"
 #include "world/AttachedEffects.h"
+#include "world/CameraCollision.h"
 
 namespace sr::client {
 
@@ -402,36 +403,15 @@ glm::vec2 WorldStreamer::RegionCorner(std::uint16_t region) const {
             static_cast<float>((region >> 8) - originY_) * assets::kRegionSize};
 }
 
-float WorldStreamer::CameraLimit(const gfx::AssetStore& assets, const glm::vec3& from, const glm::vec3& to) const {
-    float limit = 1.0f;
+bool WorldStreamer::CameraHit(const gfx::AssetStore& assets, const glm::vec3& from, const glm::vec3& to, float& t) const {
+    float best = 1.0f;
+    bool found = false;
     for (const auto& [key, p] : placed_) {
         const std::shared_ptr<const gfx::ModelInfo> model = assets.Model(p.model);
-        if (!model) continue;
-        // Its solid parts alone (a tree's trunk, not the leaves: the camera passes through those).
-        const assets::Bounds& b = model->solidBounds;
-        if (b.min[0] > b.max[0]) continue;
-        const glm::vec3 lo(b.min[0], b.min[1], b.min[2]), hi(b.max[0], b.max[1], b.max[2]);
-        const glm::mat4 world(glm::vec4(p.world[0], p.world[4], p.world[8], 0.0f), glm::vec4(p.world[1], p.world[5], p.world[9], 0.0f),
-                              glm::vec4(p.world[2], p.world[6], p.world[10], 0.0f), glm::vec4(p.world[3], p.world[7], p.world[11], 1.0f));
-        // Only an object near the eye: its bounding sphere about it.
-        const glm::vec3 centre(world * glm::vec4((lo + hi) * 0.5f, 1.0f));
-        const float radius = glm::length(hi - lo) * 0.5f * glm::length(glm::vec3(world[0]));
-        if (glm::length(centre - to) > radius) continue;
-        const glm::mat4 inverse = glm::inverse(world);
-        const glm::vec3 a(inverse * glm::vec4(from, 1.0f)), e(inverse * glm::vec4(to, 1.0f));
-        const auto inside = [&](const glm::vec3& q) { return glm::all(glm::greaterThanEqual(q, lo)) && glm::all(glm::lessThanEqual(q, hi)); };
-        if (inside(a) || !inside(e)) continue;
-        // Where the segment enters the box (it starts outside and ends inside).
-        const glm::vec3 d = e - a;
-        float enter = 0.0f;
-        for (int k = 0; k < 3; ++k) {
-            if (std::abs(d[k]) < 1e-6f) continue;
-            const float t0 = (lo[k] - a[k]) / d[k], t1 = (hi[k] - a[k]) / d[k];
-            enter = std::max(enter, std::min(t0, t1));
-        }
-        limit = std::min(limit, std::clamp(enter, 0.0f, 1.0f));
+        if (model && model->camera && CameraHitModel(*model->camera, p.world, from, to, best)) found = true;
     }
-    return limit;
+    if (found) t = best;
+    return found;
 }
 
 } // namespace sr::client

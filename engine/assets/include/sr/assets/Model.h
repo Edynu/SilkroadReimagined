@@ -119,6 +119,12 @@ struct ResourceData {
     std::uint16_t kind1 = 0;
     std::vector<MaterialSet> materialSets;
     std::vector<std::string> meshPaths;      // .bms
+    // Header word 8 (0x2C) is no offset but flags. With bit 0 every mesh path is followed by a u32, the mesh's camera
+    // switch: 0 lets the follow camera through it (grass, weeds, some trees' leaves; the original's), anything else
+    // stops it. One per mesh path then; empty without the bit: every mesh stops the camera (the original's default).
+    std::uint32_t meshFlags = 0;
+    std::vector<std::uint8_t> meshCamera;
+    bool StopsCamera(std::size_t mesh) const { return mesh >= meshCamera.size() || meshCamera[mesh] != 0; }
     std::string navMeshPath;                 // header word 7: the .bms whose object navmesh it walks on
     // The box after that path: the model as its exporter posed it (a raven at its hover over its bind pose on the
     // ground, a crouching monster low), what the original's body height and pick box follow. Min above max: none.
@@ -299,6 +305,8 @@ struct ModelPart {
     int outfitItem = -1;
     // A worn piece of cover mode 2 (PartLink::c): drawn over the body's skin, which stays under it.
     bool overSkin = false;
+    // Its resource's camera switch for it (ResourceData::StopsCamera): false, the follow camera passes through it.
+    bool camera = true;
     MeshData mesh;
     bool hasMaterial = false;
     MaterialData material;

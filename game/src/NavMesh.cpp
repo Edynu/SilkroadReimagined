@@ -978,7 +978,8 @@ std::uint32_t NavWorld::ObjectLeg(NavPosition& at, float& tx, float& tz, std::ui
     }
 }
 
-bool NavWorld::Ray(std::uint16_t region, const float origin[3], const float direction[3], float maxLength, NavHit& hit) const {
+bool NavWorld::Ray(std::uint16_t region, const float origin[3], const float direction[3], float maxLength, NavHit& hit,
+                   bool objects) const {
     if (NavIsDungeon(region)) {
         const NavDungeon* dungeon = FindDungeon(region);
         return dungeon != nullptr && dungeon->Ray(origin, direction, maxLength, hit);
@@ -1006,7 +1007,7 @@ bool NavWorld::Ray(std::uint16_t region, const float origin[3], const float dire
             };
             float t = 0;
             if (RayTerrain(*nav, o, direction, best, t) && t < best) record(t, -1);
-            for (std::size_t i = 0; i < nav->instances.size(); ++i) {
+            for (std::size_t i = 0; objects && i < nav->instances.size(); ++i) {
                 const NavRegion::Instance& inst = nav->instances[i];
                 if (!inst.Walkable() || inst.mesh->marker) continue;
                 const float lo[3] = {inst.minX, inst.minY, inst.minZ}, hi[3] = {inst.maxX, inst.maxY, inst.maxZ};
