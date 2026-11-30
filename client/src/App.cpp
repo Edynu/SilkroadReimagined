@@ -290,6 +290,8 @@ int Run(const core::Config& config) {
         core::LogError("{}", error);
         return 1;
     }
+    // What is reserved before play (the shadow atlases, the Modern steps' targets and the probes come with their first frame).
+    core::LogInfo("{}", sceneRenderer.MemorySummary());
 
     gfx::UiPass uiPass; // the game UI (C3h)
     if (!uiPass.Init(*device, error)) {
@@ -585,6 +587,8 @@ int Run(const core::Config& config) {
     if (render.joinable()) render.join();
     renderer.FinishVideo();
     device->WaitIdle();
+    // The run's memory as it ended (before the asset store lets its pool go), for the benchmark's report below.
+    const std::string endMemory = sceneRenderer.MemorySummary();
     {
         FrameSnapshot last;
         screens.Stop(context, last);
@@ -606,6 +610,8 @@ int Run(const core::Config& config) {
         core::LogInfo("benchmark ({} workers, {}):\n{}\ngame thread waited for a free snapshot {:.2f} s in total", jobs.WorkerCount(),
                       renderThread ? "render thread" : "one thread", summary, queue.WriteWaitSeconds());
         core::LogInfo("{}", renderer.GpuSummary());
+        core::LogInfo("{}", sceneRenderer.UsageSummary());
+        core::LogInfo("{} (at the end)", endMemory);
         if (config.Has("bench-out")) {
             std::ofstream out(config.GetString("bench-out"));
             out << summary << "\n";

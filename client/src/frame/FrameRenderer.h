@@ -36,8 +36,9 @@ public:
     // A requested capture was written (or failed): the app may exit.
     bool CaptureDone() const { return captureDone_.load(std::memory_order_acquire); }
     bool CaptureFailed() const { return captureFailed_.load(std::memory_order_acquire); }
-    // The passes' GPU time over the run, averaged per frame, most expensive first (after the
-    // render thread stopped).
+    // The passes' GPU time over the run (the first frames left out, as the frame summary does), most expensive
+    // first: each one's average over every frame, its p95 over the frames it ran in and how many those were; the
+    // whole frame's first (after the render thread stopped).
     std::string GpuSummary() const;
     // The videos' encoder (a path or a name on PATH), their rate and their widest (FrameSnapshot::record).
     // `audioRate` > 0: the snapshots carry their sound (FrameSnapshot::audio), put into the videos.
@@ -73,7 +74,10 @@ private:
     std::uint32_t width_ = 0, height_ = 0;
     std::chrono::steady_clock::time_point lastPresent_{};
     std::uint64_t frames_ = 0;
-    std::vector<std::pair<std::string, double>> gpuTotals_; // by pass name: summed ms
+    // Every timed frame's GPU time, whole and by pass name (a pass's timers in a frame summed; 0 in the frames it
+    // did not run), for the run's report.
+    std::vector<float> gpuFrameMs_;
+    std::vector<std::pair<std::string, std::vector<float>>> gpuPasses_;
     std::uint64_t gpuFrames_ = 0;
     std::atomic<bool> captureDone_{false}, captureFailed_{false};
     VideoWriter video_;

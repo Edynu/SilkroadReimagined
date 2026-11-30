@@ -71,6 +71,11 @@ public:
     // The sound occlusion's depth cube last read back (SceneView::audioCube; SR_AUDIO_OCCLUSION), once.
     std::shared_ptr<const AudioCube> TakeAudioCube() { return std::move(audioCubeReady_); }
 
+    // A run's report (--run-seconds, after the render thread stopped): each world pass's peaks against its room.
+    std::string UsageSummary() const;
+    // The GPU memory the renderer and the asset store reserved (what is made so far), and the driver's budget.
+    std::string MemorySummary() const;
+
     std::uint32_t DrawnModels() const { return drawn_; }
     std::uint32_t WorldInstances() const { return world_.Live(); }
     std::uint32_t TerrainBlocks() const { return terrainPass_.VisibleBlocks(); }

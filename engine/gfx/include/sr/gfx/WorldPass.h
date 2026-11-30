@@ -7,6 +7,7 @@
 // gives it room in a vertex arena; a compute pass skins those vertices with the frame's palette
 // before the draws, which then read them like static vertices. Render thread only.
 
+#include <array>
 #include <cstdint>
 #include <span>
 #include <string>
@@ -31,6 +32,8 @@ public:
         bool depthOnly = false;
         // Views culled at once (the shadow cascades): lists for each, a skinned part skinned once.
         std::uint32_t views = 1;
+        // The pass's name in its graph passes' names (their GPU timers) and its usage report: "world: cull (name)".
+        const char* name = "world";
     };
     static constexpr std::uint32_t kMaxViews = 4;
     // Draw lists and the skinning arena, for passes with these targets' formats.
@@ -87,12 +90,37 @@ public:
 
     const Limits& GetLimits() const { return limits_; }
 
+    // What its cullings asked for, from their counts read back a few frames late (frames: those read). Each
+    // count is what the culling wanted, also past the room: over it, that much was left out of the frame
+    // (skinned vertices: characters missing from the view; draws: parts). The first frame over any of them
+    // logs a warning.
+    struct Usage {
+        std::uint64_t frames = 0;
+        std::uint32_t skinnedPeak = 0, jobsPeak = 0, drawsPeak = 0; // draws: the fullest list
+        std::uint64_t skinnedOver = 0, jobsOver = 0, drawsOver = 0; // frames over the room
+    };
+    const Usage& GetUsage() const { return usage_; }
+    // The GPU memory it reserved at Init.
+    std::uint64_t ReservedBytes() const { return reservedBytes_; }
+    const std::string& Name() const { return name_; }
+
 private:
+    // The counts of cullings whose frames are done, into usage_ (the render thread, before a culling).
+    void CollectCounts();
     rhi::Device* device_ = nullptr;
     // The draws: back faces culled, two-sided, translucent (blended, no depth writes; none in a
     // depth-only pass, where translucent parts cast no shadow).
     rhi::PipelineHandle cull_, skin_, draw_, drawTwoSided_, drawBlended_;
     rhi::BufferHandle commands_, counts_, draws_, jobs_, arena_;
+    // The counts copied after each culling into a slot of a mapped ring, read once its frame is done.
+    static constexpr std::uint32_t kReadbackSlots = 4;
+    rhi::BufferHandle readback_;
+    std::array<std::uint64_t, kReadbackSlots> readbackFrame_{}; // the frame that copies into it (0: free)
+    Usage usage_;
+    bool warnedSkinned_ = false, warnedJobs_ = false, warnedDraws_ = false;
+    std::uint64_t reservedBytes_ = 0;
+    std::string name_;
+    std::string clearName_, cullName_, skinName_, countsName_; // the graph passes' names
     Limits limits_;
     bool waterBlended_ = false;
     glm::vec3 sizeCullEye_{0.0f};

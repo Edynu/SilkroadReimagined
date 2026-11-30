@@ -52,7 +52,7 @@ constexpr std::size_t kWarmBufferBytes = 16ull << 20;
 // Deferred deletions run for at most this long a frame (the rest in the next ones).
 constexpr std::chrono::microseconds kDeletionBudget{300};
 // Timestamps per frame slot: the frame's start and end, then a pair per named timer.
-constexpr std::uint32_t kMaxGpuTimers = 64;
+constexpr std::uint32_t kMaxGpuTimers = 128; // a Modern frame has about 60 graph passes; past this they go untimed
 constexpr std::uint32_t kQueriesPerFrame = 2 + 2 * kMaxGpuTimers;
 
 #define SR_VK_CHECK(expr)                                                                                    \
@@ -361,6 +361,8 @@ public:
     void Dispatch(std::uint32_t groupsX, std::uint32_t groupsY, std::uint32_t groupsZ) override;
     void DispatchIndirect(BufferHandle buffer, std::size_t offset) override;
     void FillBuffer(BufferHandle buffer, std::size_t offset, std::size_t size, std::uint32_t value) override;
+    void CopyBuffer(BufferHandle source, std::size_t sourceOffset, BufferHandle destination, std::size_t destinationOffset,
+                    std::size_t size) override;
     void Barriers(std::span<const BufferBarrier> buffers) override;
     void DrawIndexedIndirectCount(BufferHandle commands, std::size_t offset, BufferHandle count, std::size_t countOffset,
                                   std::uint32_t maxDraws) override;
@@ -1887,7 +1889,8 @@ BufferHandle VulkanDevice::CreateBuffer(const BufferDesc& desc, std::span<const 
         info.usage |= VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
     } else {
         allocInfo.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
-        info.usage |= VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        // SRC: CommandList::CopyBuffer reads them (the world passes' counts read back).
+        info.usage |= VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
     }
     // GPU-only buffers may be filled by the transfer queue (streaming): shared by both families,
     // so no ownership transfer is needed (for buffers it costs nothing).
@@ -3035,6 +3038,27 @@ void VulkanCommandList::FillBuffer(BufferHandle buffer, std::size_t offset, std:
     const VkBuffer target = device_.GetBuffer(buffer);
     if (target == VK_NULL_HANDLE) return;
     vkCmdFillBuffer(cmd_, target, offset, size == 0 ? VK_WHOLE_SIZE : size, value);
+}
+
+void VulkanCommandList::CopyBuffer(BufferHandle source, std::size_t sourceOffset, BufferHandle destination, std::size_t destinationOffset,
+                                   std::size_t size) {
+    if (secondary_ || size == 0) return;
+    const VkBuffer src = device_.GetBuffer(source), dst = device_.GetBuffer(destination);
+    if (src == VK_NULL_HANDLE || dst == VK_NULL_HANDLE) return;
+    const VkBufferCopy region{sourceOffset, destinationOffset, size};
+    vkCmdCopyBuffer(cmd_, src, dst, 1, &region);
+    if (device_.MappedMemory(destination) != nullptr) {
+        // Read by the CPU: the copy's writes made visible to the host (the frame's fence then orders the read).
+        VkMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+        barrier.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+        barrier.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+        barrier.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT;
+        barrier.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT;
+        VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+        dep.memoryBarrierCount = 1;
+        dep.pMemoryBarriers = &barrier;
+        vkCmdPipelineBarrier2(cmd_, &dep);
+    }
 }
 
 void VulkanCommandList::Barriers(std::span<const BufferBarrier> buffers) {

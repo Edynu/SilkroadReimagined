@@ -321,6 +321,12 @@ public:
     virtual void DispatchIndirect(BufferHandle buffer, std::size_t offset) = 0;
     // Fills `size` bytes (multiple of 4; 0: to the end) at `offset` with `value`.
     virtual void FillBuffer(BufferHandle buffer, std::size_t offset, std::size_t size, std::uint32_t value) = 0;
+    // Copies `size` bytes (offsets and size multiples of 4) from `source` to `destination`, read as
+    // BufferAccess::TransferRead and written as TransferWrite (the graph's barriers before it). Into a
+    // cpuVisible buffer the copy is also made visible to the host, which reads it once the frame is done
+    // (CompletedFrame).
+    virtual void CopyBuffer(BufferHandle source, std::size_t sourceOffset, BufferHandle destination, std::size_t destinationOffset,
+                            std::size_t size) = 0;
     virtual void Barriers(std::span<const BufferBarrier> buffers) = 0;
     // Inside a pass: up to `maxDraws` DrawIndexedIndirectCommands at `commands` + `offset`, as
     // many as the uint32 at `count` + `countOffset` says.

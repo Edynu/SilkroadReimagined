@@ -65,6 +65,15 @@ public:
     // target's size, sampled) written into the target's depth.
     void CopyDepth(rhi::CommandList& cmd, rhi::TextureHandle source) const;
 
+    // The GPU memory of its targets (made at the first AddPasses, again at a new size).
+    std::uint64_t ReservedBytes() const {
+        if (!occlusion_) return 0;
+        const std::uint64_t w = width_, h = height_;
+        std::uint64_t bytes = 2 * (w / 2) * (h / 2) * 4 + w * h * 4 + (w / 4) * (h / 4) * 8; // occlusion x 2, before FXAA, shafts
+        for (int i = 0; i < kBloomLevels; ++i) bytes += (w >> (i + 1)) * (h >> (i + 1)) * 8;
+        return bytes;
+    }
+
 private:
     void EnsureTargets(std::uint32_t width, std::uint32_t height);
     rhi::Device* device_ = nullptr;

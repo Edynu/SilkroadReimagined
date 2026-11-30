@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <format>
 
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/type_ptr.hpp>
@@ -112,15 +113,18 @@ bool SceneRenderer::Init(rhi::Device& device, gfx::AssetStore& assets, std::uint
     gfx::WorldPass::Limits worldLimits;
     worldLimits.arenaVertices = skinVertices;
     worldLimits.maxSkinJobs = std::max(1u << 16, skinVertices / 64); // a dressed player has many small parts
+    worldLimits.name = "scene";
     if (!worldPass_.Init(device, kSceneColor, rhi::Format::D32Float, worldLimits, error)) return false;
     if (!overlay_.Init(device, kOverlayInstances, error)) return false;
     gfx::WorldPass::Limits overlayLimits;
     overlayLimits.maxDraws = 1u << 10;
     overlayLimits.maxSkinJobs = 1u << 8;
     overlayLimits.arenaVertices = 1u << 18;
+    overlayLimits.name = "overlay";
     if (!overlayPass_.Init(device, rhi::Format::RGBA8Unorm, rhi::Format::D32Float, overlayLimits, error)) return false;
     gfx::WorldPass::Limits reflectionLimits = worldLimits;
     reflectionLimits.maxDraws = 1u << 15;
+    reflectionLimits.name = "reflection";
     if (!reflectionPass_.Init(device, kSceneColor, rhi::Format::D32Float, reflectionLimits, error)) return false;
     bumpTexture_ = assets.RequestTexture("skybox\\waterbump3.ddj");
     sphereGray_ = assets.RequestTexture("prim\\mtrl\\etc\\spheremap_gray.ddj");
@@ -131,7 +135,9 @@ bool SceneRenderer::Init(rhi::Device& device, gfx::AssetStore& assets, std::uint
     shadowLimits.maxSkinJobs = std::max(1u << 14, shadowLimits.arenaVertices / 64);
     shadowLimits.depthOnly = true;
     shadowLimits.views = 4; // a view per cascade
+    shadowLimits.name = "shadows";
     if (!shadowPass_.Init(device, rhi::Format::Unknown, rhi::Format::D32Float, shadowLimits, error)) return false;
+    shadowLimits.name = "static shadows";
     if (!staticShadowPass_.Init(device, rhi::Format::Unknown, rhi::Format::D32Float, shadowLimits, error)) return false;
     shadowTexture_ = assets.RequestTexture("skybox\\shadowsphere.ddj");
     for (int i = 1; i <= 30; ++i) {
@@ -615,6 +621,7 @@ gfx::RenderGraph::Resource SceneRenderer::AddPasses(gfx::RenderGraph& graph, con
             limits.maxDraws = 1u << 14;
             limits.arenaVertices = 1u << 18;
             limits.maxSkinJobs = 256;
+            limits.name = "metal probe";
             if (metalProbePass_.Init(*device_, kSceneColor, rhi::Format::D32Float, limits, error)) {
                 rhi::TextureDesc desc;
                 desc.width = kMetalFace * 3;
@@ -847,8 +854,11 @@ void SceneRenderer::AddAudioCube(gfx::RenderGraph& graph, gfx::RenderGraph::Reso
         slots.cpuVisible = true;
         slots.readback = true; // the CPU reads it
         slots.debugName = "audio cube slots";
+        gfx::WorldPass::Limits second = limits;
+        limits.name = "audio cube 1";
+        second.name = "audio cube 2";
         if (!audioPass_[0].Init(*device_, rhi::Format::Unknown, rhi::Format::D32Float, limits, error) ||
-            !audioPass_[1].Init(*device_, rhi::Format::Unknown, rhi::Format::D32Float, limits, error)) {
+            !audioPass_[1].Init(*device_, rhi::Format::Unknown, rhi::Format::D32Float, second, error)) {
             core::LogWarning("render: the audio cube: {}", error);
             return;
         }
@@ -1494,6 +1504,80 @@ void SceneRenderer::Composite(rhi::CommandList& cmd) {
     cmd.PushConstants(&push, sizeof(push));
     cmd.Draw(3, 0);
     rendered_ = false;
+}
+
+std::string SceneRenderer::UsageSummary() const {
+    std::string out = "world passes' peaks (what their cullings wanted, against the room):";
+    bool any = false;
+    const auto pass = [&](const gfx::WorldPass& p) {
+        const gfx::WorldPass::Usage& u = p.GetUsage();
+        if (u.frames == 0) return;
+        any = true;
+        const gfx::WorldPass::Limits& l = p.GetLimits();
+        out += std::format("\n  {}: {} frames read; skinned vertices {} / {}, skinning jobs {} / {}, draws in a list {} / {}", p.Name(), u.frames,
+                           u.skinnedPeak, l.arenaVertices, u.jobsPeak, l.maxSkinJobs, u.drawsPeak, l.maxDraws);
+        if (u.skinnedOver + u.jobsOver + u.drawsOver > 0) {
+            out += std::format(" - OVER THE ROOM in {} (skinned), {} (jobs), {} (draws) frames", u.skinnedOver, u.jobsOver, u.drawsOver);
+        }
+    };
+    pass(worldPass_);
+    pass(shadowPass_);
+    pass(staticShadowPass_);
+    pass(reflectionPass_);
+    pass(metalProbePass_);
+    pass(overlayPass_);
+    pass(audioPass_[0]);
+    pass(audioPass_[1]);
+    if (!any) out += " none read";
+    return out;
+}
+
+std::string SceneRenderer::MemorySummary() const {
+    if (device_ == nullptr) return "render memory: no renderer";
+    const auto mib = [](std::uint64_t bytes) { return double(bytes) / (1024.0 * 1024.0); };
+    std::uint64_t renderer = 0;
+    std::string passes;
+    const auto pass = [&](const gfx::WorldPass& p) {
+        if (p.ReservedBytes() == 0) return; // not made (yet)
+        renderer += p.ReservedBytes();
+        passes += std::format("{}{} {:.0f} (skinning {:.0f})", passes.empty() ? "" : ", ", p.Name(), mib(p.ReservedBytes()),
+                              mib(std::uint64_t{p.GetLimits().arenaVertices} * 32));
+    };
+    pass(worldPass_);
+    pass(shadowPass_);
+    pass(staticShadowPass_);
+    pass(reflectionPass_);
+    pass(metalProbePass_);
+    pass(overlayPass_);
+    pass(audioPass_[0]);
+    pass(audioPass_[1]);
+    // The scene's targets: colour, post and the water's copy (16-bit, 8 bytes a pixel), the picture and the overlay (4),
+    // the two depths (4 each).
+    const std::uint64_t scene = std::uint64_t{width_} * height_ * 40;
+    const std::uint64_t modern = modernPass_.ReservedBytes();
+    const std::uint64_t glow = 2ull * 512 * 512 * 4;
+    const std::uint64_t shadows = 2ull * shadowSize_ * shadowSize_ * 4; // the cached atlas and the live one, 32-bit depth
+    const std::uint64_t reflection = reflection_ ? 512ull * 512 * (8 + 4) : 0;
+    const std::uint64_t probe = metalProbeMade_ ? std::uint64_t{kMetalFace} * 3 * kMetalFace * 2 * (8 + 4) : 0;
+    const std::uint64_t audio = audioReady_ ? std::uint64_t{AudioCube::kWidth} * AudioCube::kHeight * 4 * (1 + kAudioSlots) : 0;
+    const std::uint64_t instances =
+        (std::uint64_t{scene_.Capacity()} + world_.Capacity() + overlay_.Capacity()) * sizeof(gfx::InstanceRecord);
+    renderer += scene + modern + glow + shadows + reflection + probe + audio + instances;
+    const gfx::GeometryPool::Stats geometry = assets_->Geometry().GetStats();
+    const std::uint64_t meshTable = std::uint64_t{assets_->Meshes().Capacity()} * sizeof(gfx::MeshRecord);
+    const rhi::Device::StreamingInfo streaming = device_->GetStreamingInfo();
+    const rhi::Device::MemoryBudget budget = device_->GetMemoryBudget();
+    return std::format(
+        "render memory: {:.0f} MiB reserved by the renderer, {:.0f} MiB by the asset store; the driver's budget {:.0f} MiB of video memory, {:.0f} "
+        "in use\n"
+        "  world passes (MiB): {}\n"
+        "  targets (MiB): the scene at {}x{} {:.0f}, the Modern steps {:.0f}, the glow {:.0f}, sun shadows {}x{} x 2 {:.0f}, the water's "
+        "reflection {:.0f}, the metal probe {:.1f}, the audio cube {:.1f}; instances {:.0f}\n"
+        "  assets (MiB): geometry pool {:.0f} ({:.0f} used), texture reserve {:.0f}, mesh table {:.0f}; staging {:.0f} (system memory)",
+        mib(renderer), mib(geometry.capacity + meshTable + streaming.textureReserve), mib(budget.budget), mib(budget.usage),
+        passes.empty() ? "none" : passes, width_, height_, mib(scene), mib(modern), mib(glow), shadowSize_, shadowSize_, mib(shadows),
+        mib(reflection), mib(probe), mib(audio), mib(instances), mib(geometry.capacity), mib(geometry.used), mib(streaming.textureReserve),
+        mib(meshTable), mib(streaming.stagingCapacity));
 }
 
 } // namespace sr::client

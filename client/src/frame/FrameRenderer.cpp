@@ -129,11 +129,15 @@ void FrameRenderer::Render(const FrameSnapshot& snapshot) {
     feedback.frames = ++frames_;
     feedback.gpuTimers = device_.LastGpuTimers();
     if (!feedback.gpuTimers.empty()) {
+        // A new frame for every pass seen so far (0 until its timers add to it); a pass seen first now starts with
+        // the frames before at 0.
         ++gpuFrames_;
+        gpuFrameMs_.push_back(feedback.device.gpuMs);
+        for (auto& [name, values] : gpuPasses_) values.push_back(0.0f);
         for (const rhi::Device::GpuTimer& t : feedback.gpuTimers) {
-            auto it = std::find_if(gpuTotals_.begin(), gpuTotals_.end(), [&](const auto& e) { return e.first == t.name; });
-            if (it == gpuTotals_.end()) it = gpuTotals_.insert(gpuTotals_.end(), {t.name, 0.0});
-            it->second += t.ms;
+            auto it = std::find_if(gpuPasses_.begin(), gpuPasses_.end(), [&](const auto& e) { return e.first == t.name; });
+            if (it == gpuPasses_.end()) it = gpuPasses_.insert(gpuPasses_.end(), {t.name, std::vector<float>(gpuFrames_, 0.0f)});
+            it->second.back() += t.ms;
         }
     }
     feedback_.Put(feedback);
@@ -205,10 +209,45 @@ void FrameRenderer::FinishVideo() {
 
 std::string FrameRenderer::GpuSummary() const {
     if (gpuFrames_ == 0) return "no GPU timers";
-    auto sorted = gpuTotals_;
-    std::sort(sorted.begin(), sorted.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
-    std::string out = "GPU ms a frame by pass:";
-    for (const auto& [name, total] : sorted) out += std::format("\n  {:7.3f}  {}", total / double(gpuFrames_), name);
+    // The first frames build pipelines and fill caches: left out as FrameRecorder::Summary does.
+    const std::size_t skip = std::min<std::size_t>(gpuFrameMs_.size() / 10, 60);
+    struct Row {
+        std::string name;
+        double average = 0, p95 = 0;
+        std::size_t ran = 0;
+    };
+    const auto spread = [&](const std::vector<float>& values, Row& row) {
+        std::vector<float> ran;
+        double sum = 0;
+        for (std::size_t i = skip; i < values.size(); ++i) {
+            sum += values[i];
+            if (values[i] > 0.0f) ran.push_back(values[i]);
+        }
+        const std::size_t frames = values.size() > skip ? values.size() - skip : 0;
+        row.average = frames > 0 ? sum / double(frames) : 0.0;
+        row.ran = ran.size();
+        if (!ran.empty()) {
+            std::sort(ran.begin(), ran.end());
+            row.p95 = ran[std::min(ran.size() - 1, ran.size() * 95 / 100)];
+        }
+    };
+    Row frame;
+    spread(gpuFrameMs_, frame);
+    std::vector<Row> rows;
+    for (const auto& [name, values] : gpuPasses_) {
+        Row row;
+        row.name = name;
+        spread(values, row);
+        rows.push_back(std::move(row));
+    }
+    std::sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) { return a.average > b.average; });
+    const std::size_t frames = gpuFrameMs_.size() > skip ? gpuFrameMs_.size() - skip : 0;
+    std::string out = std::format("GPU ms by pass over {} frames (average over every frame, p95 over the frames it ran in, the share it ran in):\n"
+                                  "  {:7.3f}  p95 {:7.3f}         the whole frame",
+                                  frames, frame.average, frame.p95);
+    for (const Row& r : rows) {
+        out += std::format("\n  {:7.3f}  p95 {:7.3f}  {:3.0f} %  {}", r.average, r.p95, frames > 0 ? 100.0 * double(r.ran) / double(frames) : 0.0, r.name);
+    }
     return out;
 }
 
