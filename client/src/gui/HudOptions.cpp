@@ -88,6 +88,7 @@ const std::vector<FieldRow>& FieldRows() {
         {&core::VideoOptions::foliageSway, "Foliage sway", {"Off", "On"}},
         {&core::VideoOptions::characterLighting, "Character lighting", {"Original", "Modern"}},
         {&core::VideoOptions::metalSheen, "Metal sheen", {"Original", "Modern"}},
+        {&core::VideoOptions::metalProbe, "Metal reflections", {"Sky", "World", "All (slower in crowds)"}},
         {&core::VideoOptions::smoothText, "Interface text", {"Original", "Smooth"}},
         {&core::VideoOptions::sharpInterface, "Interface scaling", {"Smooth", "Sharp"}},
     };

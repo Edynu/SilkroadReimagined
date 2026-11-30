@@ -139,6 +139,16 @@ private:
     // The persistent world.
     gfx::GpuScene world_;
     gfx::WorldPass worldPass_;
+    // The skinning, once a frame for every view of the world (and of the overlay, its own): each skinned instance's range
+    // of the arena while it lives, given when its model resolves; one that found no room tries again every frame.
+    gfx::SkinArena skins_, overlaySkins_;
+    struct SkinRetry {
+        std::uint32_t slot = 0, vertices = 0;
+        bool overlay = false;
+    };
+    std::vector<SkinRetry> skinRetry_;
+    void ForgetSkin(std::uint32_t slot, bool overlay); // its range given back (the instance removed or replaced)
+    void RetrySkins();
     std::vector<std::uint32_t> handleSlots_; // the game's handle -> world_ / overlay_ slot (kNoSlot: none)
     std::vector<std::uint8_t> handleOverlay_; // the handle's instance is in overlay_
     struct Pending {

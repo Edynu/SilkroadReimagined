@@ -110,16 +110,25 @@ bool SceneRenderer::Init(rhi::Device& device, gfx::AssetStore& assets, std::uint
     if (!scene_.Init(device, kInstances, error)) return false;
     if (!pass_.Init(device, kSceneColor, rhi::Format::D32Float, error)) return false;
     if (!world_.Init(device, kWorldInstances, error)) return false;
+    // Every live skinned instance's vertices (seen or not), skinned once a frame for every view that sees it.
+    gfx::SkinArena::Limits skinLimits;
+    skinLimits.arenaVertices = skinVertices;
+    skinLimits.maxJobs = std::max(1u << 17, skinVertices / 32); // a dressed player has many small parts
+    skinLimits.instances = kWorldInstances;
+    skinLimits.name = "scene";
+    if (!skins_.Init(device, skinLimits, error)) return false;
     gfx::WorldPass::Limits worldLimits;
-    worldLimits.arenaVertices = skinVertices;
-    worldLimits.maxSkinJobs = std::max(1u << 16, skinVertices / 64); // a dressed player has many small parts
     worldLimits.name = "scene";
     if (!worldPass_.Init(device, kSceneColor, rhi::Format::D32Float, worldLimits, error)) return false;
     if (!overlay_.Init(device, kOverlayInstances, error)) return false;
+    gfx::SkinArena::Limits overlaySkin;
+    overlaySkin.arenaVertices = 1u << 18;
+    overlaySkin.maxJobs = 1u << 10;
+    overlaySkin.instances = kOverlayInstances;
+    overlaySkin.name = "overlay";
+    if (!overlaySkins_.Init(device, overlaySkin, error)) return false;
     gfx::WorldPass::Limits overlayLimits;
     overlayLimits.maxDraws = 1u << 10;
-    overlayLimits.maxSkinJobs = 1u << 8;
-    overlayLimits.arenaVertices = 1u << 18;
     overlayLimits.name = "overlay";
     if (!overlayPass_.Init(device, rhi::Format::RGBA8Unorm, rhi::Format::D32Float, overlayLimits, error)) return false;
     gfx::WorldPass::Limits reflectionLimits = worldLimits;
@@ -131,8 +140,6 @@ bool SceneRenderer::Init(rhi::Device& device, gfx::AssetStore& assets, std::uint
     sphereHighlight_ = assets.RequestTexture("prim\\mtrl\\etc\\spheremap_highlight.ddj");
     gfx::WorldPass::Limits shadowLimits;
     shadowLimits.maxDraws = 1u << 16;
-    shadowLimits.arenaVertices = skinVertices / 2;
-    shadowLimits.maxSkinJobs = std::max(1u << 14, shadowLimits.arenaVertices / 64);
     shadowLimits.depthOnly = true;
     shadowLimits.views = 4; // a view per cascade
     shadowLimits.name = "shadows";
@@ -214,6 +221,8 @@ void SceneRenderer::Shutdown() {
     overlayPass_.Shutdown();
     shadowPass_.Shutdown();
     staticShadowPass_.Shutdown();
+    skins_.Shutdown();
+    overlaySkins_.Shutdown();
     if (audioReady_) {
         audioPass_[0].Shutdown();
         audioPass_[1].Shutdown();
@@ -332,6 +341,7 @@ void SceneRenderer::ApplyWorldCommands(std::span<const WorldCommand> commands) {
             record.flags |= std::uint32_t{c.light} << 16;
             record.flags |= std::uint32_t{c.fade} << gfx::kInstanceFadeShift;
             record.flags |= (std::uint32_t{c.tint} << gfx::kInstanceTintShift) & gfx::kInstanceTintMask;
+            if (slot != kNoSlot) ForgetSkin(slot, inOverlay != 0);
             if (slot != kNoSlot) scene.Remove(slot);
             {
                 // Drawn once its model is resident (ResolveWorld fills the parts).
@@ -362,6 +372,7 @@ void SceneRenderer::ApplyWorldCommands(std::span<const WorldCommand> commands) {
                 nightLights_.erase(slot);
                 if ((scene.Get(slot).flags & gfx::kInstanceSkinned) == 0) ++staticGeneration_;
             }
+            if (slot != kNoSlot) ForgetSkin(slot, inOverlay != 0);
             if (slot != kNoSlot) scene.Remove(slot);
             std::erase_if(unresolved_, [s = slot, o = inOverlay != 0](const Pending& p) { return p.slot == s && p.overlay == o; });
             slot = kNoSlot;
@@ -384,6 +395,15 @@ void SceneRenderer::ResolveWorld() {
         record.meshCount = model->meshCount - std::min<std::uint32_t>(p.hiddenTail, model->meshCount);
         fullParts_[(std::uint64_t(p.overlay ? 1 : 0) << 32) | p.slot] = model->meshCount;
         scene.Set(p.slot, record);
+        // Its range of the skin arena: its parts with bones' vertices, in order (Cull.hlsl lists them so).
+        if ((record.flags & gfx::kInstanceSkinned) != 0) {
+            std::uint32_t vertices = 0;
+            for (const gfx::ModelPartInfo& part : model->parts) {
+                if ((part.vertexFlags & gfx::kVertexSkinned) != 0) vertices += part.vertexCount;
+            }
+            gfx::SkinArena& arena = p.overlay ? overlaySkins_ : skins_;
+            if (!arena.Assign(p.slot, vertices)) skinRetry_.push_back({p.slot, vertices, p.overlay});
+        }
         if (p.overlay) continue;
         // A building now drawn where the shadows reach changes the cached cascades.
         if ((record.flags & gfx::kInstanceSkinned) == 0) {
@@ -409,6 +429,17 @@ void SceneRenderer::ResolveWorld() {
         if (!windows.empty()) nightLights_[p.slot] = std::move(windows);
     }
     unresolved_.resize(kept);
+}
+
+void SceneRenderer::ForgetSkin(std::uint32_t slot, bool overlay) {
+    gfx::SkinArena& arena = overlay ? overlaySkins_ : skins_;
+    arena.Release(slot);
+    std::erase_if(skinRetry_, [&](const SkinRetry& r) { return r.slot == slot && r.overlay == overlay; });
+}
+
+void SceneRenderer::RetrySkins() {
+    // Those that found no room when they came: again, now some may have gone.
+    std::erase_if(skinRetry_, [&](const SkinRetry& r) { return (r.overlay ? overlaySkins_ : skins_).Assign(r.slot, r.vertices); });
 }
 
 void SceneRenderer::ResolveTerrain(const SceneView& view) {
@@ -461,28 +492,30 @@ gfx::RenderGraph::Resource SceneRenderer::AddPasses(gfx::RenderGraph& graph, con
                       if (withOverlay) overlay_.Upload(cmd);
                       assets_->UploadMeshes(cmd);
                   });
+    // The skinning (one a frame for every view: gfx::SkinArena): the skinned instances that found no room in the arena
+    // try again, then the arena's frame starts (its bases uploaded, its job counter cleared); every culling below lists
+    // the skinned instances it is the first to see, one pass skins them after the last culling, before any draw.
     const bool skinning = static_cast<bool>(view.worldPalettes);
-    worldPass_.SetWaterBlended(video_.water != 0);
-    lists_ = worldPass_.AddCulling(graph, worldInstances, meshes, world_, assets_->Meshes(), viewProj_, skinning,
-                                   terrainPass_.WaterLevel());
+    RetrySkins();
+    const gfx::SkinArena::Resources skins = skins_.AddFrameStart(graph);
+    const gfx::SkinArena* worldSkins = skinning ? &skins_ : nullptr;
     const auto palettes = skinning ? graph.ImportBuffer(view.worldPalettes, "world palettes") : 0;
-    if (skinning) {
-        worldPass_.AddSkinning(graph, lists_, worldInstances, meshes, geometry, palettes, view.worldPalettes, assets_->Geometry(), world_,
-                               assets_->Meshes());
-    }
-    // The sun's cascaded shadows (G1, the Modern rows): one culling over every cascade, skinned once
-    // more for it, then each cascade drawn into its square of the atlas.
+
+    // The cullings.
+    worldPass_.SetWaterBlended(video_.water != 0);
+    lists_ = worldPass_.AddCulling(graph, worldInstances, meshes, world_, assets_->Meshes(), viewProj_, worldSkins, skins,
+                                   terrainPass_.WaterLevel());
+    // The sun's cascaded shadows (G1, the Modern rows): one culling over the cascades whose static casters are drawn again
+    // (into the cached atlas), one over the cascades that take the characters and the near swaying plants (the moving
+    // atlas, every frame), then each cascade drawn into its square of the atlases.
     shadows_ = {};
     if (const int quality = std::clamp(video_.sunShadows, 0, 4); quality > 0 && view.sky.active) PrepareShadows(view, quality);
     if (shadows_.count == 0) drawnShadows_.count = 0; // the atlas is stale when they come back
-    gfx::RenderGraph::Resource shadowAtlas = 0, staticAtlas = 0; // the moving atlas, the cached one
     if (shadows_.count > 0) {
         // Each cascade drawn this frame: its view, the specks it leaves out (parts under a few of its
         // texels across, by the casters row) and whether characters cast into it.
         static constexpr float kSpecks[3] = {0.0f, 1.5f, 3.0f};
         const float speck = kSpecks[std::clamp(video_.shadowCulling, 0, 2)];
-        // The static casters of the cascades whose view moved (into the cached atlas), and the
-        // characters of the cascades that take them (every frame, over a copy of it).
         std::array<glm::mat4, 4> redrawn{}, live{};
         std::array<float, 4> specks{}, liveSpecks{};
         for (std::size_t k = 0; k < shadowRedraw_.size(); ++k) {
@@ -506,74 +539,19 @@ gfx::RenderGraph::Resource SceneRenderer::AddPasses(gfx::RenderGraph& graph, con
         staticShadowLists_ = {};
         if (!shadowRedraw_.empty()) {
             staticShadowLists_ = staticShadowPass_.AddCulling(graph, worldInstances, meshes, world_, assets_->Meshes(),
-                                                              std::span<const glm::mat4>(redrawn.data(), shadowRedraw_.size()), false,
+                                                              std::span<const glm::mat4>(redrawn.data(), shadowRedraw_.size()), nullptr, {},
                                                               -1.0e30f, std::span<const float>(specks.data(), shadowRedraw_.size()), 0, 4,
                                                               cachedFoliage);
         }
         shadowLists_ = shadowPass_.AddCulling(graph, worldInstances, meshes, world_, assets_->Meshes(),
-                                              std::span<const glm::mat4>(live.data(), std::max<std::size_t>(liveCount, 1)), skinning, -1.0e30f,
-                                              std::span<const float>(liveSpecks.data(), std::max<std::size_t>(liveCount, 1)),
+                                              std::span<const glm::mat4>(live.data(), std::max<std::size_t>(liveCount, 1)), worldSkins, skins,
+                                              -1.0e30f, std::span<const float>(liveSpecks.data(), std::max<std::size_t>(liveCount, 1)),
                                               std::uint32_t(liveCount), 0, (1u << liveFoliage) - 1u);
-        if (skinning) {
-            shadowPass_.AddSkinning(graph, shadowLists_, worldInstances, meshes, geometry, palettes, view.worldPalettes, assets_->Geometry(),
-                                    world_, assets_->Meshes());
-        }
-        shadowAtlas = graph.ImportTexture(movingAtlas_, "sun shadows (moving)");
-        staticAtlas = graph.ImportTexture(staticAtlas_, "sun shadows (static)");
-        graph.AddPass("sun shadows", gfx::PassKind::Graphics,
-                      [&](gfx::RenderGraph::Builder& b) {
-                          b.Write(staticAtlas, gfx::Use::DepthWrite);
-                          if (!shadowRedraw_.empty()) {
-                              b.Read(staticShadowLists_.commands, gfx::Use::IndirectRead)
-                                  .Read(staticShadowLists_.counts, gfx::Use::IndirectRead)
-                                  .Read(staticShadowLists_.draws, gfx::Use::VertexRead);
-                          }
-                          b.Read(worldInstances, gfx::Use::VertexRead)
-                              .Read(meshes, gfx::Use::VertexRead)
-                              .Read(shadowLists_.commands, gfx::Use::IndirectRead)
-                              .Read(shadowLists_.counts, gfx::Use::IndirectRead)
-                              .Read(shadowLists_.draws, gfx::Use::VertexRead)
-                              .Read(shadowLists_.arena, gfx::Use::VertexRead)
-                              .Read(geometry, gfx::Use::VertexRead)
-                              .Read(geometry, gfx::Use::FragmentRead)
-                              .Read(geometry, gfx::Use::IndexRead)
-                              .Write(shadowAtlas, gfx::Use::DepthWrite);
-                      },
-                      [this, &view](rhi::CommandList& cmd, const gfx::RenderGraph&) { DrawShadows(cmd, view); });
-    }
-    AddAudioCube(graph, worldInstances, meshes, geometry, view);
-    // The overlay (the character windows' characters): culled, skinned and drawn on its own, into
-    // its own target, under the same camera and light.
-    overlayResult_ = 0;
-    if (withOverlay) {
-        overlayViewProj_ = view.overlayOwnCamera ? glm::make_mat4(view.overlayViewProj.data()) : viewProj_;
-        overlayLists_ = overlayPass_.AddCulling(graph, overlayInstances, meshes, overlay_, assets_->Meshes(), overlayViewProj_, skinning,
-                                                terrainPass_.WaterLevel());
-        if (skinning) {
-            overlayPass_.AddSkinning(graph, overlayLists_, overlayInstances, meshes, geometry, palettes, view.worldPalettes, assets_->Geometry(),
-                                     overlay_, assets_->Meshes());
-        }
-        overlayResult_ = graph.ImportTexture(overlayColor_, "scene overlay");
-        graph.AddPass("scene overlay", gfx::PassKind::Graphics,
-                      [&](gfx::RenderGraph::Builder& b) {
-                          b.Read(overlayInstances, gfx::Use::VertexRead)
-                              .Read(meshes, gfx::Use::VertexRead)
-                              .Read(overlayLists_.commands, gfx::Use::IndirectRead)
-                              .Read(overlayLists_.counts, gfx::Use::IndirectRead)
-                              .Read(overlayLists_.draws, gfx::Use::VertexRead)
-                              .Read(overlayLists_.arena, gfx::Use::VertexRead)
-                              .Read(geometry, gfx::Use::VertexRead)
-                              .Read(geometry, gfx::Use::FragmentRead)
-                              .Read(geometry, gfx::Use::IndexRead)
-                              .Write(overlayResult_, gfx::Use::ColorWrite);
-                      },
-                      [this, &view](rhi::CommandList& cmd, const gfx::RenderGraph&) { DrawOverlay(cmd, view); });
     }
     // The original's water reflection (its row 4; the Original look's water only, outdoors, with water in sight): the
     // scene mirrored about the water level into its own 512 x 512 target before the scene.
     const float waterLevel = terrainPass_.WaterLevel();
     reflecting_ = video_.water == 0 && video_.current()[4] != 0 && view.sky.active && terrainPass_.VisibleWater() != 0 && waterLevel > -1e30f;
-    gfx::RenderGraph::Resource reflectionTarget = 0;
     if (reflecting_) {
         if (!reflection_) {
             rhi::TextureDesc desc;
@@ -589,38 +567,18 @@ gfx::RenderGraph::Resource SceneRenderer::AddPasses(gfx::RenderGraph& graph, con
         }
         ReflectionViewProj(cameraView, cameraProj, cameraSkyProj, waterLevel, eye_.y < waterLevel, reflectViewProj_, reflectSkyViewProj_);
         reflectionPass_.SetWaterBlended(false);
-        reflectionLists_ = reflectionPass_.AddCulling(graph, worldInstances, meshes, world_, assets_->Meshes(), reflectViewProj_, skinning, waterLevel);
-        if (skinning) {
-            reflectionPass_.AddSkinning(graph, reflectionLists_, worldInstances, meshes, geometry, palettes, view.worldPalettes, assets_->Geometry(),
-                                        world_, assets_->Meshes());
-        }
-        reflectionTarget = graph.ImportTexture(reflection_, "water reflection");
-        graph.AddPass("scene: water reflection", gfx::PassKind::Graphics,
-                      [&](gfx::RenderGraph::Builder& b) {
-                          b.Read(worldInstances, gfx::Use::VertexRead)
-                              .Read(meshes, gfx::Use::VertexRead)
-                              .Read(reflectionLists_.commands, gfx::Use::IndirectRead)
-                              .Read(reflectionLists_.counts, gfx::Use::IndirectRead)
-                              .Read(reflectionLists_.draws, gfx::Use::VertexRead)
-                              .Read(reflectionLists_.arena, gfx::Use::VertexRead)
-                              .Read(geometry, gfx::Use::VertexRead)
-                              .Read(geometry, gfx::Use::FragmentRead)
-                              .Read(geometry, gfx::Use::IndexRead)
-                              .Write(reflectionTarget, gfx::Use::ColorWrite);
-                      },
-                      [this, &view](rhi::CommandList& cmd, const gfx::RenderGraph&) { DrawReflection(cmd, view); });
+        reflectionLists_ = reflectionPass_.AddCulling(graph, worldInstances, meshes, world_, assets_->Meshes(), reflectViewProj_, worldSkins, skins,
+                                                      waterLevel);
     }
-    // The Modern metal sheen's probe (ours): with its row on and the Modern look of it, one face of the cube round the
-    // player a frame (90 degrees each, near 14 so the player's own body stays out of it).
+    // The Modern metal sheen's probe (ours): with its row on, the Modern look of it and a probe chosen (the Video page's
+    // metal reflections: the world round the player, or the characters too), one face of the cube round the player a
+    // frame (90 degrees each, near 14 so the player's own body stays out of it).
     metalProbeDrawing_ = false;
-    gfx::RenderGraph::Resource metalProbeTarget = 0;
-    if (video_.current()[6] != 0 && video_.metalSheen != 0 && world_.Live() > 0) {
+    if (video_.current()[6] != 0 && video_.metalSheen != 0 && video_.metalProbe > 0 && world_.Live() > 0) {
         if (!metalProbeMade_) {
             std::string error;
             gfx::WorldPass::Limits limits;
             limits.maxDraws = 1u << 14;
-            limits.arenaVertices = 1u << 18;
-            limits.maxSkinJobs = 256;
             limits.name = "metal probe";
             if (metalProbePass_.Init(*device_, kSceneColor, rhi::Format::D32Float, limits, error)) {
                 rhi::TextureDesc desc;
@@ -653,29 +611,107 @@ gfx::RenderGraph::Resource SceneRenderer::AddPasses(gfx::RenderGraph& graph, con
             skyProjection[1][1] *= -1.0f;
             metalProbeSkyViewProj_ = skyProjection * glm::mat4(glm::mat3(look));
             metalProbePass_.SetWaterBlended(false);
-            metalProbeLists_ = metalProbePass_.AddCulling(graph, worldInstances, meshes, world_, assets_->Meshes(), metalProbeViewProj_, skinning,
-                                                          terrainPass_.WaterLevel());
-            if (skinning) {
-                metalProbePass_.AddSkinning(graph, metalProbeLists_, worldInstances, meshes, geometry, palettes, view.worldPalettes, assets_->Geometry(),
-                                            world_, assets_->Meshes());
-            }
-            metalProbeTarget = graph.ImportTexture(metalProbe_, "metal probe");
+            // The world alone (1): no character in its faces, none skinned for it; all (2): the characters too.
+            const bool characters = video_.metalProbe >= 2;
+            metalProbeLists_ = metalProbePass_.AddCulling(graph, worldInstances, meshes, world_, assets_->Meshes(),
+                                                          std::span<const glm::mat4>(&metalProbeViewProj_, 1), characters ? worldSkins : nullptr,
+                                                          skins, terrainPass_.WaterLevel(), {}, characters ? 4u : 0u);
             metalProbeDrawing_ = true;
-            graph.AddPass("scene: metal probe", gfx::PassKind::Graphics,
-                          [&](gfx::RenderGraph::Builder& b) {
-                              b.Read(worldInstances, gfx::Use::VertexRead)
-                                  .Read(meshes, gfx::Use::VertexRead)
-                                  .Read(metalProbeLists_.commands, gfx::Use::IndirectRead)
-                                  .Read(metalProbeLists_.counts, gfx::Use::IndirectRead)
-                                  .Read(metalProbeLists_.draws, gfx::Use::VertexRead)
-                                  .Read(metalProbeLists_.arena, gfx::Use::VertexRead)
-                                  .Read(geometry, gfx::Use::VertexRead)
-                                  .Read(geometry, gfx::Use::FragmentRead)
-                                  .Read(geometry, gfx::Use::IndexRead)
-                                  .Write(metalProbeTarget, gfx::Use::ColorWrite);
-                          },
-                          [this, &view](rhi::CommandList& cmd, const gfx::RenderGraph&) { DrawMetalProbe(cmd, view); });
         }
+    }
+    // The skinning of what the cullings listed, before any of them draws.
+    if (skinning) skins_.AddSkinning(graph, skins, worldInstances, meshes, geometry, palettes, view.worldPalettes, assets_->Geometry(), world_, assets_->Meshes());
+
+    // The draws.
+    gfx::RenderGraph::Resource shadowAtlas = 0, staticAtlas = 0; // the moving atlas, the cached one
+    if (shadows_.count > 0) {
+        shadowAtlas = graph.ImportTexture(movingAtlas_, "sun shadows (moving)");
+        staticAtlas = graph.ImportTexture(staticAtlas_, "sun shadows (static)");
+        graph.AddPass("sun shadows", gfx::PassKind::Graphics,
+                      [&](gfx::RenderGraph::Builder& b) {
+                          b.Write(staticAtlas, gfx::Use::DepthWrite);
+                          if (!shadowRedraw_.empty()) {
+                              b.Read(staticShadowLists_.commands, gfx::Use::IndirectRead)
+                                  .Read(staticShadowLists_.counts, gfx::Use::IndirectRead)
+                                  .Read(staticShadowLists_.draws, gfx::Use::VertexRead);
+                          }
+                          b.Read(worldInstances, gfx::Use::VertexRead)
+                              .Read(meshes, gfx::Use::VertexRead)
+                              .Read(shadowLists_.commands, gfx::Use::IndirectRead)
+                              .Read(shadowLists_.counts, gfx::Use::IndirectRead)
+                              .Read(shadowLists_.draws, gfx::Use::VertexRead)
+                              .Read(shadowLists_.arena, gfx::Use::VertexRead)
+                              .Read(geometry, gfx::Use::VertexRead)
+                              .Read(geometry, gfx::Use::FragmentRead)
+                              .Read(geometry, gfx::Use::IndexRead)
+                              .Write(shadowAtlas, gfx::Use::DepthWrite);
+                      },
+                      [this, &view](rhi::CommandList& cmd, const gfx::RenderGraph&) { DrawShadows(cmd, view); });
+    }
+    AddAudioCube(graph, worldInstances, meshes, geometry, view);
+    // The overlay (the character windows' characters): culled, skinned (its own small arena) and drawn on its own, into
+    // its own target, under the same camera and light.
+    overlayResult_ = 0;
+    if (withOverlay) {
+        const gfx::SkinArena::Resources overlaySkins = overlaySkins_.AddFrameStart(graph);
+        overlayViewProj_ = view.overlayOwnCamera ? glm::make_mat4(view.overlayViewProj.data()) : viewProj_;
+        overlayLists_ = overlayPass_.AddCulling(graph, overlayInstances, meshes, overlay_, assets_->Meshes(), overlayViewProj_,
+                                                skinning ? &overlaySkins_ : nullptr, overlaySkins, terrainPass_.WaterLevel());
+        if (skinning) {
+            overlaySkins_.AddSkinning(graph, overlaySkins, overlayInstances, meshes, geometry, palettes, view.worldPalettes, assets_->Geometry(),
+                                      overlay_, assets_->Meshes());
+        }
+        overlayResult_ = graph.ImportTexture(overlayColor_, "scene overlay");
+        graph.AddPass("scene overlay", gfx::PassKind::Graphics,
+                      [&](gfx::RenderGraph::Builder& b) {
+                          b.Read(overlayInstances, gfx::Use::VertexRead)
+                              .Read(meshes, gfx::Use::VertexRead)
+                              .Read(overlayLists_.commands, gfx::Use::IndirectRead)
+                              .Read(overlayLists_.counts, gfx::Use::IndirectRead)
+                              .Read(overlayLists_.draws, gfx::Use::VertexRead)
+                              .Read(overlayLists_.arena, gfx::Use::VertexRead)
+                              .Read(geometry, gfx::Use::VertexRead)
+                              .Read(geometry, gfx::Use::FragmentRead)
+                              .Read(geometry, gfx::Use::IndexRead)
+                              .Write(overlayResult_, gfx::Use::ColorWrite);
+                      },
+                      [this, &view](rhi::CommandList& cmd, const gfx::RenderGraph&) { DrawOverlay(cmd, view); });
+    }
+    gfx::RenderGraph::Resource reflectionTarget = 0;
+    if (reflecting_) {
+        reflectionTarget = graph.ImportTexture(reflection_, "water reflection");
+        graph.AddPass("scene: water reflection", gfx::PassKind::Graphics,
+                      [&](gfx::RenderGraph::Builder& b) {
+                          b.Read(worldInstances, gfx::Use::VertexRead)
+                              .Read(meshes, gfx::Use::VertexRead)
+                              .Read(reflectionLists_.commands, gfx::Use::IndirectRead)
+                              .Read(reflectionLists_.counts, gfx::Use::IndirectRead)
+                              .Read(reflectionLists_.draws, gfx::Use::VertexRead)
+                              .Read(reflectionLists_.arena, gfx::Use::VertexRead)
+                              .Read(geometry, gfx::Use::VertexRead)
+                              .Read(geometry, gfx::Use::FragmentRead)
+                              .Read(geometry, gfx::Use::IndexRead)
+                              .Write(reflectionTarget, gfx::Use::ColorWrite);
+                      },
+                      [this, &view](rhi::CommandList& cmd, const gfx::RenderGraph&) { DrawReflection(cmd, view); });
+    }
+    gfx::RenderGraph::Resource metalProbeTarget = 0;
+    if (metalProbeDrawing_) {
+        metalProbeTarget = graph.ImportTexture(metalProbe_, "metal probe");
+        graph.AddPass("scene: metal probe", gfx::PassKind::Graphics,
+                      [&](gfx::RenderGraph::Builder& b) {
+                          b.Read(worldInstances, gfx::Use::VertexRead)
+                              .Read(meshes, gfx::Use::VertexRead)
+                              .Read(metalProbeLists_.commands, gfx::Use::IndirectRead)
+                              .Read(metalProbeLists_.counts, gfx::Use::IndirectRead)
+                              .Read(metalProbeLists_.draws, gfx::Use::VertexRead)
+                              .Read(metalProbeLists_.arena, gfx::Use::VertexRead)
+                              .Read(geometry, gfx::Use::VertexRead)
+                              .Read(geometry, gfx::Use::FragmentRead)
+                              .Read(geometry, gfx::Use::IndexRead)
+                              .Write(metalProbeTarget, gfx::Use::ColorWrite);
+                      },
+                      [this, &view](rhi::CommandList& cmd, const gfx::RenderGraph&) { DrawMetalProbe(cmd, view); });
     }
     graph.AddPass("scene", gfx::PassKind::Graphics,
                   [&](gfx::RenderGraph::Builder& b) {
@@ -834,8 +870,6 @@ void SceneRenderer::AddAudioCube(gfx::RenderGraph& graph, gfx::RenderGraph::Reso
         std::string error;
         gfx::WorldPass::Limits limits;
         limits.maxDraws = 1u << 13;
-        limits.arenaVertices = 1024;
-        limits.maxSkinJobs = 64;
         limits.depthOnly = true;
         limits.views = 3;
         rhi::TextureDesc desc;
@@ -888,7 +922,7 @@ void SceneRenderer::AddAudioCube(gfx::RenderGraph& graph, gfx::RenderGraph::Reso
     const std::array<float, 3> minRadius = {6.0f, 6.0f, 6.0f};
     for (int k = 0; k < 2; ++k) {
         audioLists_[k] = audioPass_[k].AddCulling(graph, instances, meshes, world_, assets_->Meshes(),
-                                                  std::span<const glm::mat4>(audioViewProj_.data() + 3 * k, 3), false, -1.0e30f,
+                                                  std::span<const glm::mat4>(audioViewProj_.data() + 3 * k, 3), nullptr, {}, -1.0e30f,
                                                   std::span<const float>(minRadius.data(), 3), 0, 3, 0);
     }
     const auto atlas = graph.ImportTexture(audioAtlas_, "audio cube");
@@ -1314,7 +1348,9 @@ std::uint64_t SceneRenderer::FrameConstants(const SceneView& view, bool shadows,
         const float mode = video_.current()[6] == 0 ? 0.0f : video_.metalSheen != 0 ? 2.0f : 1.0f;
         // w: the Modern look's probe (bindless), once each of its faces has been drawn; the main scene's passes only (`shadows`:
         // the probe's own pass writes it, the reflection's and the overlay's do not declare it).
-        const float probe = shadows && metalProbeMade_ && metalProbeFaces_ >= 6 && mode > 1.5f ? float(device_->BindlessIndex(metalProbe_)) : 0.0f;
+        const float probe = shadows && metalProbeMade_ && metalProbeFaces_ >= 6 && mode > 1.5f && video_.metalProbe > 0
+                                ? float(device_->BindlessIndex(metalProbe_))
+                                : 0.0f;
         constants.metal = glm::vec4(gray ? float(gray->bindless) : 0.0f, highlight ? float(highlight->bindless) : 0.0f, gray ? mode : 0.0f, probe);
         constants.metalColour = glm::vec4(view.lighting.sunDiffuse, 1.0f);
         // GLM's left-handed look-at: its rows are the camera's right, up and forward.
@@ -1524,13 +1560,21 @@ std::string SceneRenderer::UsageSummary() const {
         const gfx::WorldPass::Usage& u = p.GetUsage();
         if (u.frames == 0) return;
         any = true;
-        const gfx::WorldPass::Limits& l = p.GetLimits();
-        out += std::format("\n  {}: {} frames read; skinned vertices {} / {}, skinning jobs {} / {}, draws in a list {} / {}", p.Name(), u.frames,
-                           u.skinnedPeak, l.arenaVertices, u.jobsPeak, l.maxSkinJobs, u.drawsPeak, l.maxDraws);
-        if (u.skinnedOver + u.jobsOver + u.drawsOver > 0) {
-            out += std::format(" - OVER THE ROOM in {} (skinned), {} (jobs), {} (draws) frames", u.skinnedOver, u.jobsOver, u.drawsOver);
-        }
+        out += std::format("\n  {}: {} frames read; draws in a list {} / {}", p.Name(), u.frames, u.drawsPeak, p.GetLimits().maxDraws);
+        if (u.drawsOver > 0) out += std::format(" - OVER THE ROOM in {} frames", u.drawsOver);
     };
+    // The skinning, once a frame for every view.
+    const auto arena = [&](const gfx::SkinArena& s) {
+        const gfx::SkinArena::Usage& u = s.GetUsage();
+        if (u.frames == 0 && u.assignedPeak == 0) return;
+        any = true;
+        const gfx::SkinArena::Limits& l = s.GetLimits();
+        out += std::format("\n  skinning ({}): {} frames read; parts skinned in a frame {} / {}, vertices held {} / {}", s.Name(), u.frames, u.jobsPeak,
+                           l.maxJobs, u.assignedPeak, l.arenaVertices);
+        if (u.jobsOver + u.failed > 0) out += std::format(" - OVER THE ROOM in {} frames, {} found no room", u.jobsOver, u.failed);
+    };
+    arena(skins_);
+    arena(overlaySkins_);
     pass(worldPass_);
     pass(shadowPass_);
     pass(staticShadowPass_);
@@ -1551,9 +1595,15 @@ std::string SceneRenderer::MemorySummary() const {
     const auto pass = [&](const gfx::WorldPass& p) {
         if (p.ReservedBytes() == 0) return; // not made (yet)
         renderer += p.ReservedBytes();
-        passes += std::format("{}{} {:.0f} (skinning {:.0f})", passes.empty() ? "" : ", ", p.Name(), mib(p.ReservedBytes()),
-                              mib(std::uint64_t{p.GetLimits().arenaVertices} * 32));
+        passes += std::format("{}{} {:.0f}", passes.empty() ? "" : ", ", p.Name(), mib(p.ReservedBytes()));
     };
+    const auto arena = [&](const gfx::SkinArena& s) {
+        if (s.ReservedBytes() == 0) return;
+        renderer += s.ReservedBytes();
+        passes += std::format("{}skinning ({}) {:.0f}", passes.empty() ? "" : ", ", s.Name(), mib(s.ReservedBytes()));
+    };
+    arena(skins_);
+    arena(overlaySkins_);
     pass(worldPass_);
     pass(shadowPass_);
     pass(staticShadowPass_);

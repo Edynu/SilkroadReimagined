@@ -283,9 +283,10 @@ int Run(const core::Config& config) {
         uiWarmup->Load(kUiWarmupFile);
     }
     SceneRenderer sceneRenderer;
-    // The frame's skinning arena (32 bytes a vertex): characters whose parts no longer fit are not
-    // drawn that frame; thousands of dressed players on screen need more than the default.
-    const std::uint64_t skinMib = static_cast<std::uint64_t>(std::clamp(config.GetInt("skin-arena-mib", 128), 16, 4096));
+    // The skinning arena (32 bytes a vertex): every live skinned character's vertices, seen or not, skinned once a frame
+    // for every view (gfx::SkinArena); one that finds no room is not drawn until some leave. 256 MiB holds 8 M vertices:
+    // 2,000 walkers need about 4 M.
+    const std::uint64_t skinMib = static_cast<std::uint64_t>(std::clamp(config.GetInt("skin-arena-mib", 256), 16, 4096));
     if (!sceneRenderer.Init(*device, assets, static_cast<std::uint32_t>((skinMib << 20) / 32), error)) {
         core::LogError("{}", error);
         return 1;

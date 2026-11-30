@@ -9,6 +9,7 @@ add_library(sr_gfx STATIC
     src/RenderGraph.cpp
     src/MeshTable.cpp
     src/WorldPass.cpp
+    src/SkinArena.cpp
     src/TerrainBuild.cpp
     src/TerrainPass.cpp
     src/FrameConstants.cpp

@@ -57,7 +57,8 @@
 //                           window:hostile, wait; --guild-accept | --guild-decline answers proposals (a war's too)
 //                           without the box; --crest-dir DIR: guildmark.bmp / unionmark.bmp looked for there first
 //   streaming memory, reserved at start: --staging-mib N (64) --texture-reserve-mib N (1024) --geometry-mib N (512)
-//   --skin-arena-mib N (128): the frame's skinned vertices, 32 bytes each (shadows get half); parts past it are not drawn
+//   --skin-arena-mib N (256): every live skinned character's vertices (32 bytes each), skinned once a frame for every view; one
+//     past it is not drawn until some leave
 //   --shadow-look sun,widest,height,amount,low,high: the sun shadows' look for tuning (the soft shadows' sun size, their
 //     widest penumbra, a caster's height and how much lighter its shadow is there, the terminator's N.L range; an empty
 //     value keeps its default: 0.0093,10,400,0.45,-0.15,0.25; sun 0 turns the soft shadows off); the end of a

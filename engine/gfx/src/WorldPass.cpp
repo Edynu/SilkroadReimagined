@@ -5,7 +5,6 @@
 #include <cstring>
 
 #include "kCullComputeShader.spv.h"
-#include "kSkinComputeShader.spv.h"
 #include "kWorldBlendedPixelShader.spv.h"
 #include "kWorldDepthPixelShader.spv.h"
 #include "kWorldDepthOnlyVertexShader.spv.h"
@@ -24,18 +23,21 @@ std::span<const std::byte> Spirv(const unsigned char (&code)[N]) {
     return {reinterpret_cast<const std::byte*>(code), N};
 }
 
-// Layouts in Cull.hlsl and Skin.hlsl.
+// The layout in Cull.hlsl.
 struct CullConstants {
     float planes[6][4];
     std::uint32_t instanceCount = 0;
     std::uint32_t maxDraws = 0;
     std::uint32_t counts = 0; // storage index
-    std::uint32_t maxJobs = 0;
-    std::uint64_t instances = 0, meshes = 0, commands = 0, draws = 0, jobs = 0;
-    std::uint32_t arenaVertices = 0;
+    std::uint32_t maxJobs = 0; // the skin arena's (0: no skinning this frame)
+    std::uint64_t instances = 0, meshes = 0, commands = 0, draws = 0;
+    std::uint64_t jobs = 0;        // the skin arena's
+    std::uint32_t skinStamp = 0;   // the skin arena's frame stamp
     float waterLevel = 0;
     std::uint32_t views = 1;
-    std::uint32_t pad[3]{};
+    std::uint32_t skinCounts = 0;  // the skin arena's counts (storage index: its job counter)
+    std::uint32_t skinStamps = 0;  // the skin arena's stamps (storage index)
+    std::uint32_t pad = 0;
     float morePlanes[3][6][4]{}; // views 1..3
     float minRadius[4]{};
     std::uint32_t skinnedViews = 4;
@@ -45,6 +47,8 @@ struct CullConstants {
     float eye[3]{};
     float minAngle = 0.0f;
     std::uint32_t foliageViews = 0xFFFFFFFFu; // the views a static instance's swaying parts go to (Cull.hlsl)
+    std::uint32_t pad2 = 0;
+    std::uint64_t skinBases = 0; // the skin arena's bases: each instance slot's first vertex (SkinArena::kNone: none)
 };
 static_assert(offsetof(CullConstants, cutoutBucket) == 484);
 static_assert(offsetof(CullConstants, eye) == 496 && offsetof(CullConstants, minAngle) == 508);
@@ -56,14 +60,9 @@ static_assert(offsetof(CullConstants, morePlanes) == 176);
 static_assert(offsetof(CullConstants, instanceCount) == 96);
 static_assert(offsetof(CullConstants, instances) == 112);
 static_assert(offsetof(CullConstants, draws) == 136);
-static_assert(offsetof(CullConstants, arenaVertices) == 152);
-
-struct SkinConstants {
-    std::uint64_t jobs = 0, meshes = 0, instances = 0, geometry = 0, palette = 0, arena = 0;
-    std::uint32_t maxJobs = 0;
-    std::uint32_t pad = 0;
-};
-static_assert(offsetof(SkinConstants, maxJobs) == 48);
+static_assert(offsetof(CullConstants, skinStamp) == 152);
+static_assert(offsetof(CullConstants, skinCounts) == 164 && offsetof(CullConstants, skinStamps) == 168);
+static_assert(offsetof(CullConstants, skinBases) == 520);
 
 struct DrawPush {
     glm::mat4 viewProj;
@@ -71,18 +70,13 @@ struct DrawPush {
 };
 static_assert(sizeof(DrawPush) <= 128);
 
-// The counts buffer: a uint per list at 0, the arena's vertices at 32, the skinning dispatch's
-// group counts (jobs, 1, 1) at 48. Lists: bucket + phase * kBucketCount (Cull.hlsl).
-constexpr std::size_t kSkinDispatch = 48;
+// The counts buffer: a uint per list, view 0's from 0, views 1..3 from 64. Lists: bucket + phase * kBucketCount (Cull.hlsl).
 constexpr std::uint32_t kLists = kBucketCount * 2; // a view's
 // Where a view's list counts (Cull.hlsl CountOffset): view 0 at 0, views 1..3 from 64.
 std::size_t CountOffset(std::uint32_t view, std::uint32_t list) { return view == 0 ? list * 4 : 64 + ((view - 1) * kLists + list) * 4; }
 constexpr std::uint32_t kDrawRecordBytes = 16;
-constexpr std::uint32_t kJobBytes = 16;
-constexpr std::uint32_t kArenaVertexBytes = 32;
-// The counts buffer's size (all of it is read back) and where the arena's vertices are counted.
+// The counts buffer's size (all of it is cleared and read back).
 constexpr std::size_t kCountsBytes = 256;
-constexpr std::size_t kArenaCount = 32;
 
 // World-space frustum planes from a view-projection (depth 0..1): inside where dot(n, p) + d >= 0.
 void FrustumPlanes(const glm::mat4& m, float out[6][4]) {
@@ -104,22 +98,17 @@ bool WorldPass::Init(rhi::Device& device, rhi::Format color, rhi::Format depth, 
     limits_.name = nullptr; // the name lives in name_
     clearName_ = "world: clear lists (" + name_ + ")";
     cullName_ = "world: cull (" + name_ + ")";
-    skinName_ = "world: skin (" + name_ + ")";
     countsName_ = "world: counts read back (" + name_ + ")";
     usage_ = {};
     readbackFrame_.fill(0);
-    warnedSkinned_ = warnedJobs_ = warnedDraws_ = false;
+    warnedDraws_ = false;
+    arenaAddress_ = 0;
     const std::uint32_t maxDraws = limits.maxDraws;
     rhi::ComputePipelineDesc cull;
     cull.shader = Spirv(kCullComputeShader);
     cull.entry = "CSMain";
     cull.debugName = "cull";
     cull_ = device.CreateComputePipeline(cull);
-    rhi::ComputePipelineDesc skin;
-    skin.shader = Spirv(kSkinComputeShader);
-    skin.entry = "CSMain";
-    skin.debugName = "skin";
-    skin_ = device.CreateComputePipeline(skin);
 
     rhi::GraphicsPipelineDesc draw;
     draw.vertexShader = Spirv(kWorldVertexShader);
@@ -176,19 +165,13 @@ bool WorldPass::Init(rhi::Device& device, rhi::Format color, rhi::Format depth, 
     desc.size = views * kLists * maxDraws * sizeof(rhi::DrawIndexedIndirectCommand);
     desc.debugName = "draw commands";
     commands_ = device.CreateBuffer(desc);
-    desc.size = 256;
+    desc.size = kCountsBytes;
     desc.debugName = "draw counts";
     counts_ = device.CreateBuffer(desc);
     desc.usage = rhi::BufferUsage::Storage;
     desc.size = views * kLists * maxDraws * kDrawRecordBytes;
     desc.debugName = "draw records";
     draws_ = device.CreateBuffer(desc);
-    desc.size = std::size_t{limits.maxSkinJobs} * kJobBytes;
-    desc.debugName = "skinning jobs";
-    jobs_ = device.CreateBuffer(desc);
-    desc.size = std::size_t{limits.arenaVertices} * kArenaVertexBytes;
-    desc.debugName = "skinned vertices";
-    arena_ = device.CreateBuffer(desc);
     rhi::BufferDesc readback;
     readback.size = std::size_t{kReadbackSlots} * kCountsBytes;
     readback.usage = rhi::BufferUsage::Storage;
@@ -197,10 +180,9 @@ bool WorldPass::Init(rhi::Device& device, rhi::Format color, rhi::Format depth, 
     readback.debugName = "draw counts read back";
     readback_ = device.CreateBuffer(readback);
     const std::uint64_t lists = views * kLists * std::uint64_t{maxDraws};
-    reservedBytes_ = lists * (sizeof(rhi::DrawIndexedIndirectCommand) + kDrawRecordBytes) + kCountsBytes * (1 + kReadbackSlots) +
-                     std::uint64_t{limits.maxSkinJobs} * kJobBytes + std::uint64_t{limits.arenaVertices} * kArenaVertexBytes;
-    if (!cull_ || !skin_ || !draw_ || !drawTwoSided_ || (!limits.depthOnly && !drawBlended_) || !commands_ || !counts_ || !draws_ || !jobs_ ||
-        !arena_ || !readback_ || device.StorageIndex(counts_) == 0) {
+    reservedBytes_ = lists * (sizeof(rhi::DrawIndexedIndirectCommand) + kDrawRecordBytes) + kCountsBytes * (1 + kReadbackSlots);
+    if (!cull_ || !draw_ || !drawTwoSided_ || (!limits.depthOnly && !drawBlended_) || !commands_ || !counts_ || !draws_ || !readback_ ||
+        device.StorageIndex(counts_) == 0) {
         error = "cannot create the GPU-driven world pass";
         return false;
     }
@@ -210,15 +192,12 @@ bool WorldPass::Init(rhi::Device& device, rhi::Format color, rhi::Format depth, 
 void WorldPass::Shutdown() {
     if (device_ == nullptr) return;
     device_->DestroyPipeline(cull_);
-    device_->DestroyPipeline(skin_);
     device_->DestroyPipeline(draw_);
     device_->DestroyPipeline(drawTwoSided_);
     if (drawBlended_) device_->DestroyPipeline(drawBlended_);
     device_->DestroyBuffer(commands_);
     device_->DestroyBuffer(counts_);
     device_->DestroyBuffer(draws_);
-    device_->DestroyBuffer(jobs_);
-    device_->DestroyBuffer(arena_);
     device_->DestroyBuffer(readback_);
     device_ = nullptr;
 }
@@ -234,31 +213,12 @@ void WorldPass::CollectCounts() {
         readbackFrame_[s] = 0;
         std::array<std::uint32_t, kCountsBytes / 4> counts{};
         std::memcpy(counts.data(), mapped + std::size_t{s} * kCountsBytes, kCountsBytes);
-        const std::uint32_t skinned = counts[kArenaCount / 4], jobs = counts[kSkinDispatch / 4];
         std::uint32_t draws = 0;
         for (std::uint32_t v = 0; v < views; ++v) {
             for (std::uint32_t l = 0; l < kLists; ++l) draws = std::max(draws, counts[CountOffset(v, l) / 4]);
         }
         ++usage_.frames;
-        usage_.skinnedPeak = std::max(usage_.skinnedPeak, skinned);
-        usage_.jobsPeak = std::max(usage_.jobsPeak, jobs);
         usage_.drawsPeak = std::max(usage_.drawsPeak, draws);
-        if (skinned > limits_.arenaVertices) {
-            ++usage_.skinnedOver;
-            if (!warnedSkinned_) {
-                core::LogWarning("render: the {} pass wanted {} skinned vertices in frame {}, room for {}: characters were left out of it", name_,
-                                 skinned, frame, limits_.arenaVertices);
-            }
-            warnedSkinned_ = true;
-        }
-        if (jobs > limits_.maxSkinJobs) {
-            ++usage_.jobsOver;
-            if (!warnedJobs_) {
-                core::LogWarning("render: the {} pass wanted {} skinning jobs in frame {}, room for {}: parts were left unposed", name_, jobs,
-                                 frame, limits_.maxSkinJobs);
-            }
-            warnedJobs_ = true;
-        }
         if (draws > limits_.maxDraws) {
             ++usage_.drawsOver;
             if (!warnedDraws_) {
@@ -271,30 +231,28 @@ void WorldPass::CollectCounts() {
 }
 
 WorldPass::Lists WorldPass::AddCulling(RenderGraph& graph, RenderGraph::Resource instances, RenderGraph::Resource meshes,
-                                       const GpuScene& scene, const MeshTable& table, const glm::mat4& viewProj, bool skinning,
-                                       float waterLevel) {
-    return AddCulling(graph, instances, meshes, scene, table, std::span<const glm::mat4>(&viewProj, 1), skinning, waterLevel);
+                                       const GpuScene& scene, const MeshTable& table, const glm::mat4& viewProj, const SkinArena* skins,
+                                       const SkinArena::Resources& skinResources, float waterLevel) {
+    return AddCulling(graph, instances, meshes, scene, table, std::span<const glm::mat4>(&viewProj, 1), skins, skinResources, waterLevel);
 }
 
 WorldPass::Lists WorldPass::AddCulling(RenderGraph& graph, RenderGraph::Resource instances, RenderGraph::Resource meshes,
-                                       const GpuScene& scene, const MeshTable& table, std::span<const glm::mat4> views, bool skinning,
-                                       float waterLevel, std::span<const float> minRadius, std::uint32_t skinnedViews,
-                                       std::uint32_t staticViews, std::uint32_t foliageViews) {
+                                       const GpuScene& scene, const MeshTable& table, std::span<const glm::mat4> views, const SkinArena* skins,
+                                       const SkinArena::Resources& skinResources, float waterLevel, std::span<const float> minRadius,
+                                       std::uint32_t skinnedViews, std::uint32_t staticViews, std::uint32_t foliageViews) {
     CollectCounts();
     Lists lists;
     lists.commands = graph.ImportBuffer(commands_, "draw commands");
     lists.counts = graph.ImportBuffer(counts_, "draw counts");
     lists.draws = graph.ImportBuffer(draws_, "draw records");
-    lists.jobs = graph.ImportBuffer(jobs_, "skinning jobs");
-    lists.arena = graph.ImportBuffer(arena_, "skinned vertices");
+    if (skins != nullptr) {
+        lists.jobs = skinResources.jobs;
+        lists.arena = skinResources.arena;
+    }
+    arenaAddress_ = skins != nullptr ? skins->ArenaAddress() : 0;
     graph.AddPass(clearName_.c_str(), PassKind::Transfer,
                   [&](RenderGraph::Builder& b) { b.Write(lists.counts, Use::TransferWrite); },
-                  [this](rhi::CommandList& cmd, const RenderGraph&) {
-                      // Counters to 0, the skinning dispatch to (0, 1, 1); disjoint ranges.
-                      cmd.FillBuffer(counts_, 0, kSkinDispatch + 4, 0);
-                      cmd.FillBuffer(counts_, kSkinDispatch + 4, 8, 1);
-                      cmd.FillBuffer(counts_, 64, std::size_t{3} * kLists * 4, 0); // views 1..3
-                  });
+                  [this](rhi::CommandList& cmd, const RenderGraph&) { cmd.FillBuffer(counts_, 0, kCountsBytes, 0); });
     CullConstants constants;
     constants.views = static_cast<std::uint32_t>(std::clamp<std::size_t>(views.size(), 1, std::min<std::size_t>(limits_.views, kMaxViews)));
     FrustumPlanes(views[0], constants.planes);
@@ -310,13 +268,18 @@ WorldPass::Lists WorldPass::AddCulling(RenderGraph& graph, RenderGraph::Resource
     constants.instanceCount = scene.High();
     constants.maxDraws = limits_.maxDraws;
     constants.counts = device_->StorageIndex(counts_);
-    constants.maxJobs = skinning ? limits_.maxSkinJobs : 0;
+    if (skins != nullptr) {
+        constants.maxJobs = skins->GetLimits().maxJobs;
+        constants.jobs = skins->JobsAddress();
+        constants.skinStamp = skins->Stamp();
+        constants.skinCounts = skins->CountsIndex();
+        constants.skinStamps = skins->StampsIndex();
+        constants.skinBases = skins->BasesAddress();
+    }
     constants.instances = scene.Address();
     constants.meshes = table.Address();
     constants.commands = device_->BufferAddress(commands_);
     constants.draws = device_->BufferAddress(draws_);
-    constants.jobs = device_->BufferAddress(jobs_);
-    constants.arenaVertices = limits_.arenaVertices;
     constants.waterLevel = waterLevel;
     graph.AddPass(cullName_.c_str(), PassKind::Compute,
                   [&](RenderGraph::Builder& b) {
@@ -324,8 +287,15 @@ WorldPass::Lists WorldPass::AddCulling(RenderGraph& graph, RenderGraph::Resource
                           .Read(meshes, Use::ComputeRead)
                           .Write(lists.counts, Use::ComputeWrite)
                           .Write(lists.commands, Use::ComputeWrite)
-                          .Write(lists.draws, Use::ComputeWrite)
-                          .Write(lists.jobs, Use::ComputeWrite);
+                          .Write(lists.draws, Use::ComputeWrite);
+                      if (skins != nullptr) {
+                          // The skin arena: the bases read, the stamps, the job counter and the jobs written (every culling
+                          // of the frame in turn: a later one sees what an earlier one took).
+                          b.Read(skinResources.bases, Use::ComputeRead)
+                              .Write(skinResources.stamps, Use::ComputeWrite)
+                              .Write(skinResources.counts, Use::ComputeWrite)
+                              .Write(skinResources.jobs, Use::ComputeWrite);
+                      }
                   },
                   [this, constants](rhi::CommandList& cmd, const RenderGraph&) {
                       SR_ZONE("render: cull");
@@ -352,40 +322,6 @@ WorldPass::Lists WorldPass::AddCulling(RenderGraph& graph, RenderGraph::Resource
     return lists;
 }
 
-void WorldPass::AddSkinning(RenderGraph& graph, const Lists& lists, RenderGraph::Resource instances, RenderGraph::Resource meshes,
-                            RenderGraph::Resource geometry, RenderGraph::Resource paletteResource, rhi::BufferHandle palette,
-                            const GeometryPool& pool, const GpuScene& scene, const MeshTable& table) {
-    SkinConstants constants;
-    constants.jobs = device_->BufferAddress(jobs_);
-    constants.meshes = table.Address();
-    constants.instances = scene.Address();
-    constants.geometry = pool.Address();
-    constants.palette = device_->BufferAddress(palette);
-    constants.arena = device_->BufferAddress(arena_);
-    constants.maxJobs = limits_.maxSkinJobs;
-    graph.AddPass(skinName_.c_str(), PassKind::Compute,
-                  [&](RenderGraph::Builder& b) {
-                      b.Read(lists.counts, Use::IndirectRead)
-                          .Read(lists.jobs, Use::ComputeRead)
-                          .Read(instances, Use::ComputeRead)
-                          .Read(meshes, Use::ComputeRead)
-                          .Read(geometry, Use::ComputeRead)
-                          .Read(paletteResource, Use::ComputeRead)
-                          .Write(lists.arena, Use::ComputeWrite);
-                  },
-                  [this, constants](rhi::CommandList& cmd, const RenderGraph&) {
-                      SR_ZONE("render: skin");
-                      if (constants.palette == 0) return;
-                      const rhi::TransientAllocation alloc = device_->AllocateTransient(sizeof(SkinConstants), 16);
-                      if (alloc.cpu == nullptr) return;
-                      std::memcpy(alloc.cpu, &constants, sizeof(constants));
-                      cmd.BindComputePipeline(skin_);
-                      const std::uint64_t address = alloc.gpuAddress;
-                      cmd.PushConstants(&address, sizeof(address));
-                      cmd.DispatchIndirect(counts_, kSkinDispatch);
-                  });
-}
-
 void WorldPass::Draw(rhi::CommandList& cmd, const glm::mat4& viewProj, const GeometryPool& pool, const GpuScene& scene,
                      const MeshTable& table, std::uint64_t frame, Phase phase, Parts parts) const {
     if (scene.High() == 0) return;
@@ -396,7 +332,7 @@ void WorldPass::Draw(rhi::CommandList& cmd, const glm::mat4& viewProj, const Geo
     push.instances = scene.Address();
     push.meshes = table.Address();
     push.draws = device_->BufferAddress(draws_);
-    push.arena = device_->BufferAddress(arena_);
+    push.arena = arenaAddress_;
     push.frame = frame;
     const std::uint32_t maxDraws = limits_.maxDraws;
     for (std::uint32_t bucket = 0; bucket < kBucketCount; ++bucket) {
@@ -420,7 +356,7 @@ void WorldPass::DrawDepth(rhi::CommandList& cmd, const glm::mat4& viewProj, cons
     push.instances = scene.Address();
     push.meshes = table.Address();
     push.draws = device_->BufferAddress(draws_);
-    push.arena = device_->BufferAddress(arena_);
+    push.arena = arenaAddress_;
     push.frame = frame;
     const std::uint32_t maxDraws = limits_.maxDraws;
     for (std::uint32_t list = 0; list < kLists; ++list) {

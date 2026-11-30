@@ -52,6 +52,7 @@ struct VideoOptions {
     int smoothText = 0;       // the interface's letters: 0 the original's (hinted, 1-bit), 1 smooth (ours, anti-aliased)
     int sharpInterface = 0;   // the interface's art drawn scaled (the title screens, a larger interface): 0 smooth, 1 sharp
     int metalSheen = 0;       // the Metallic Sheen's look (with its row on): 0 the original's sphere maps, 1 modern (sky and sun reflected)
+    int metalProbe = 1;       // what the modern sheen reflects: 0 the sky, 1 the world round the player, 2 the characters too (costs most in a crowd)
     int characterLighting = 0; // 0 the original's, 1 modern (wrap and rim light)
     int water = 0;            // 0 the original's, 1 modern (refraction, depth colour, caustics, Fresnel, foam)
     int weather = 1;          // 0 none, 1 the original's (rain, snow, lightning), 2 modern (+ wet ground, overcast light)
@@ -69,7 +70,7 @@ struct VideoOptions {
         int max;
         int initial;
     };
-    static const std::array<ExtraRow, 24>& ExtraRows();
+    static const std::array<ExtraRow, 25>& ExtraRows();
     static constexpr int kAntiAliasingChoices = 5;
     // The scene's sample count (1 unless MSAA is chosen).
     std::uint32_t Samples() const { return antiAliasing >= 2 ? 1u << (antiAliasing - 1) : 1u; }
