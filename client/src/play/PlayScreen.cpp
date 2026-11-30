@@ -417,11 +417,10 @@ void PlayScreen::Script(ScreenContext& context) {
 void PlayScreen::Exit(ScreenContext& context, FrameSnapshot& snapshot) {
     if (aroundClicks_ > 0) core::LogInfo("game: --click-around: {} clicks, {} not answered with a walk", aroundClicks_, aroundMissed_);
     if (context.audio != nullptr) {
+        // The run's sounds (before the modern sound is switched off: its voices in the line).
+        if (context.audio->engine().positionalPlayed > 0) core::LogInfo("game: {}", context.audio->Report());
         context.audio->Silence(); // the place's music and ambience end with the world
-        context.audio->SetOcclusion(nullptr); // its test asks this screen
-        context.audio->SetReverb(0.0f, 1.0f);
-        const audio::SoundSystem& s = context.audio->engine();
-        if (s.positionalPlayed > 0) core::LogInfo("game: sounds at a place {}, muffled behind walls {}", s.positionalPlayed, s.muffled);
+        soundSpace_.Off(*context.audio); // its test asks this screen
     }
     if (shared_) context.jobs.Wait(shared_->charactersJob);
     if (!recordPath_.empty()) {
@@ -2120,96 +2119,6 @@ bool PlayScreen::CreateSoundCommand(const std::string& text, double now) {
 #endif
 }
 
-float PlayScreen::SoundOcclusion(glm::vec3 ear, glm::vec3 at) const {
-#ifdef SR_AUDIO_OCCLUSION
-    // From the player's head (the cube's eye; the camera's `ear` only without a cube) to the sound a little off the ground
-    // (its body's height, not its feet).
-    if (audioCube_) ear = audioCube_->eye;
-    const glm::vec3 to = at + glm::vec3(0.0f, 10.0f, 0.0f);
-    if (glm::length(to - ear) < 20.0f) return 0.0f;
-    float muffle = 0.0f;
-    // The cube: the face the sound is seen in, its texel and the 3 x 3 round it; a texel whose surface stands nearer than
-    // the sound (by 15) is a share of the way blocked.
-    if (const AudioCube* cube = audioCube_.get(); cube != nullptr && cube->depth.size() == std::size_t(AudioCube::kWidth) * AudioCube::kHeight) {
-        const glm::vec3 rel = to - cube->eye;
-        const glm::vec3 a = glm::abs(rel);
-        const int face = a.x >= a.y && a.x >= a.z ? (rel.x > 0 ? 0 : 1) : a.y >= a.z ? (rel.y > 0 ? 2 : 3) : (rel.z > 0 ? 4 : 5);
-        const glm::vec4 clip = cube->viewProj[std::size_t(face)] * glm::vec4(to, 1.0f);
-        if (clip.w > 0.0f) {
-            const float soundDepth = clip.w;
-            constexpr int F = AudioCube::kFace;
-            const int tx = std::clamp(int((clip.x / clip.w * 0.5f + 0.5f) * float(F)), 0, F - 1);
-            const int ty = std::clamp(int((clip.y / clip.w * 0.5f + 0.5f) * float(F)), 0, F - 1);
-            const float n = cube->nearZ, f = cube->farZ;
-            int blocked = 0;
-            for (int dy = -1; dy <= 1; ++dy) {
-                for (int dx = -1; dx <= 1; ++dx) {
-                    const int x = std::clamp(tx + dx, 0, F - 1), y = std::clamp(ty + dy, 0, F - 1);
-                    const float d = cube->depth[std::size_t((face / 3) * F + y) * AudioCube::kWidth + std::size_t((face % 3) * F + x)];
-                    if (d >= 0.9999f) continue; // nothing there
-                    const float z = n * f / (f - d * (f - n));
-                    if (z < soundDepth - 15.0f) ++blocked;
-                }
-            }
-            muffle = float(blocked) / 9.0f;
-        }
-    }
-    // The terrain (a hill between): its heights at eight points along the way, outdoors.
-    if (muffle < 1.0f && world_) {
-        if (const game::WorldView::Entity* self = view_.Find(view_.Self()); self != nullptr && (self->position.region & 0x8000) == 0) {
-            const std::uint16_t home = self->position.region;
-            const glm::vec3 base = world_->OriginRelative({home, 0.0f, 0.0f, 0.0f});
-            for (int i = 1; i <= 8; ++i) {
-                const glm::vec3 p = ear + (to - ear) * (float(i) / 9.0f) - base;
-                const int ox = int(std::floor(p.x / assets::kRegionSize)), oz = int(std::floor(p.z / assets::kRegionSize));
-                const int rx = (home & 0xFF) + ox, rz = ((home >> 8) & 0x7F) + oz;
-                if (rx < 0 || rx > 0xFF || rz < 0 || rz > 0x7F) continue;
-                float ground = 0.0f;
-                if (world_->Navigation().TerrainHeight(std::uint16_t((rz << 8) | rx), p.x - float(ox) * assets::kRegionSize,
-                                                       p.z - float(oz) * assets::kRegionSize, ground) &&
-                    p.y < ground - 5.0f) {
-                    muffle = 1.0f;
-                    break;
-                }
-            }
-        }
-    }
-    static int told = 0;
-    if (muffle > 0.0f && told < 20) {
-        ++told;
-        core::LogInfo("audio: a sound {:.0f} away muffled {:.0f} % (cube of frame {}; eye {:.0f},{:.0f},{:.0f}, sound {:.0f},{:.0f},{:.0f})",
-                      glm::length(to - ear), muffle * 100.0f, audioCube_ ? audioCube_->frame : 0, ear.x, ear.y, ear.z, to.x, to.y, to.z);
-        // --audio-cube-dump FILE: the first three muffling cubes as pictures (FILE_1.png ..; near white, far dark, nothing
-        // black; the sound's texel red).
-        if (const AudioCube* cube = audioCube_.get(); cube != nullptr && !audioCubeDump_.empty() && told <= 3) {
-            std::vector<std::uint8_t> rgba(cube->depth.size() * 4, 255);
-            for (std::size_t i = 0; i < cube->depth.size(); ++i) {
-                const float d = cube->depth[i];
-                const float z = d >= 0.9999f ? cube->farZ : cube->nearZ * cube->farZ / (cube->farZ - d * (cube->farZ - cube->nearZ));
-                const auto g = std::uint8_t(d >= 0.9999f ? 0.0f : 255.0f * (1.0f - std::clamp(z / 600.0f, 0.0f, 0.9f)));
-                rgba[i * 4] = rgba[i * 4 + 1] = rgba[i * 4 + 2] = g;
-            }
-            const glm::vec3 rel = to - cube->eye, ab = glm::abs(rel);
-            const int face = ab.x >= ab.y && ab.x >= ab.z ? (rel.x > 0 ? 0 : 1) : ab.y >= ab.z ? (rel.y > 0 ? 2 : 3) : (rel.z > 0 ? 4 : 5);
-            const glm::vec4 clip = cube->viewProj[std::size_t(face)] * glm::vec4(to, 1.0f);
-            if (clip.w > 0.0f) {
-                constexpr int F = AudioCube::kFace;
-                const int tx = std::clamp(int((clip.x / clip.w * 0.5f + 0.5f) * float(F)), 0, F - 1);
-                const int ty = std::clamp(int((clip.y / clip.w * 0.5f + 0.5f) * float(F)), 0, F - 1);
-                const std::size_t at = (std::size_t((face / 3) * F + ty) * AudioCube::kWidth + std::size_t((face % 3) * F + tx)) * 4;
-                rgba[at] = 255, rgba[at + 1] = 0, rgba[at + 2] = 0;
-            }
-            const std::string path = std::format("{}_{}.png", audioCubeDump_, told);
-            stbi_write_png(path.c_str(), AudioCube::kWidth, AudioCube::kHeight, 4, rgba.data(), AudioCube::kWidth * 4);
-        }
-    }
-    return muffle;
-#else
-    (void)ear, (void)at;
-    return 0.0f;
-#endif
-}
-
 void PlayScreen::Listen(ScreenContext& context) {
     GameAudio* audio = context.audio;
     if (audio == nullptr || !world_ || !shown_) return;
@@ -2225,59 +2134,18 @@ void PlayScreen::Listen(ScreenContext& context) {
         e.next = context.time + 2.0;
         audio->PlayEffect(kTestSounds[std::clamp(e.sound, 1, 10) - 1], e.at, e.volume);
     }
-#ifdef SR_AUDIO_OCCLUSION
-    // The Beta page's muffled sounds (ours, experimental): the render thread's depth cube round the camera's eye (the
-    // static world's objects, read back a few frames late) and the terrain's heights along the way, asked when a sound
-    // starts (SoundOcclusion).
-    const bool occlusion = context.options != nullptr && context.options->beta.soundOcclusion;
-    if (occlusion && context.feedback != nullptr) {
-        // A new cube only (ten a second): the latest stays in the channel between them.
-        if (std::shared_ptr<const AudioCube> cube = context.feedback->LatestAudioCube(); cube && cube != audioCube_) {
-            audioCubeDump_ = context.config.GetString("audio-cube-dump", "");
-            // The room's echo from the cube: how many directions round the head (every fourth texel of the five faces
-            // but the one below) meet the world within 800, and how far they meet it. The open: next to none; a street
-            // between houses: some; a hall or a dungeon's corridor: much, longer the farther its walls.
-            int hits = 0, samples = 0;
-            double far = 0.0;
-            constexpr int F = AudioCube::kFace;
-            for (int face = 0; face < 6; ++face) {
-                if (face == 3) continue; // below: the ground is always there
-                for (int y = 2; y < F; y += 4) {
-                    for (int x = 2; x < F; x += 4) {
-                        ++samples;
-                        const float d = cube->depth[std::size_t((face / 3) * F + y) * AudioCube::kWidth + std::size_t((face % 3) * F + x)];
-                        if (d >= 0.9999f) continue;
-                        const float z = cube->nearZ * cube->farZ / (cube->farZ - d * (cube->farZ - cube->nearZ));
-                        if (z > 800.0f) continue;
-                        ++hits;
-                        far += z;
-                    }
-                }
-            }
-            const float enclosed = samples > 0 ? float(hits) / float(samples) : 0.0f;
-            const float meanDistance = hits > 0 ? float(far / hits) : 0.0f;
-            const float amount = glm::smoothstep(0.3f, 0.85f, enclosed);
-            // Longer the farther its walls and the more wholly closed (a cave's corridor about 2 s, a big hall about 3).
-            const float decay = std::clamp(0.6f + meanDistance / 120.0f + enclosed, 0.4f, 4.0f);
-            audio->SetReverb(amount, decay);
-            static double toldRoom = -100.0;
-            if (context.time - toldRoom > 5.0) {
-                toldRoom = context.time;
-                core::LogInfo("audio: the room: {:.0f} % enclosed, {:.0f} away: echo {:.2f}, {:.1f} s", enclosed * 100.0f, meanDistance, amount, decay);
-            }
-            audioCube_ = std::move(cube);
-        }
-    }
-    if (occlusion != audio->Occluding()) {
-        if (!occlusion) {
-            audio->SetOcclusion(nullptr);
-            audio->SetReverb(0.0f, 1.0f);
-            audioCube_.reset();
-        } else {
-            audio->SetOcclusion([this](glm::vec3 ear, glm::vec3 at) { return SoundOcclusion(ear, at); });
-        }
-    }
-#endif
+    // The Beta page's muffled sounds and the room's echo (audio/SoundSpace.h): the terrain between, outdoors.
+    soundSpace_.Listen(context, *audio, context.options != nullptr && context.options->beta.soundOcclusion, [this](glm::vec3 p, float& ground) {
+        const game::WorldView::Entity* self = view_.Find(view_.Self());
+        if (self == nullptr || (self->position.region & 0x8000) != 0 || !world_) return false;
+        const std::uint16_t home = self->position.region;
+        const glm::vec3 local = p - world_->OriginRelative({home, 0.0f, 0.0f, 0.0f});
+        const int ox = int(std::floor(local.x / assets::kRegionSize)), oz = int(std::floor(local.z / assets::kRegionSize));
+        const int rx = (home & 0xFF) + ox, rz = ((home >> 8) & 0x7F) + oz;
+        if (rx < 0 || rx > 0xFF || rz < 0 || rz > 0x7F) return false;
+        return world_->Navigation().TerrainHeight(std::uint16_t((rz << 8) | rx), local.x - float(ox) * assets::kRegionSize,
+                                                  local.z - float(oz) * assets::kRegionSize, ground);
+    });
     // The music and ambience of the area the character stands in; night from 18:00 to 6:00 (ours).
     if (const game::WorldView::Entity* self = view_.Find(view_.Self())) {
         const float t = world_->TimeOfDay();
@@ -5248,21 +5116,19 @@ void PlayScreen::Update(ScreenContext& context, FrameSnapshot& snapshot) {
     CameraInput(context);
     FollowCamera();
     if (shown_) Interface(context, snapshot);
-#ifdef SR_AUDIO_OCCLUSION
     // The depth cube round the player's head (whom the walls stand between; the camera, far behind or over a roof, would
-    // hear its own character through them).
-    snapshot.scene.audioCube = false;
-    if (shown_ && world_ && context.options != nullptr && context.options->beta.soundOcclusion) {
-        if (const game::WorldView::Entity* self = view_.Find(view_.Self())) {
-            // On the ground under it (the entity's height is not always the ground's), the head 15 over it.
-            glm::vec3 head = world_->OriginRelative(self->position);
+    // hear its own character through them): on the ground under it (the entity's height is not always the ground's),
+    // the head 15 over it.
+    {
+        const game::WorldView::Entity* self = shown_ && world_ ? view_.Find(view_.Self()) : nullptr;
+        glm::vec3 head(0.0f);
+        if (self != nullptr) {
+            head = world_->OriginRelative(self->position);
             if (float ground = 0.0f; world_->GroundHeight(self->position, ground)) head.y = ground;
             head.y += 15.0f;
-            snapshot.scene.audioCube = true;
-            snapshot.scene.audioEye = {head.x, head.y, head.z};
         }
+        SoundSpace::Request(snapshot.scene, context.options != nullptr && context.options->beta.soundOcclusion, self != nullptr ? &head : nullptr);
     }
-#endif
     if (shown_) PickCursor(context);
     HandleInput(context);
     if (shown_) Script(context);

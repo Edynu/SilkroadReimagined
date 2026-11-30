@@ -52,6 +52,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "audio/SoundSpace.h"
 #include "frame/GameUi.h"
 #include "frame/Portraits.h"
 #include "gui/Hud.h"
@@ -600,9 +601,7 @@ private:
     void HandleQuest(ScreenContext& context, const game::proto::QuestEvent& event);
     // The Beta page's muffled sounds (ours, experimental; SR_AUDIO_OCCLUSION): how much the world stands between the ear
     // and a sound, 0..1, by the depth cube and the terrain's heights.
-    float SoundOcclusion(glm::vec3 ear, glm::vec3 at) const;
-    std::shared_ptr<const AudioCube> audioCube_; // the latest read back (FeedbackChannel::LatestAudioCube)
-    std::string audioCubeDump_;                   // --audio-cube-dump: the muffling cubes' pictures
+    SoundSpace soundSpace_; // the Beta page's muffled sounds and the room's echo (audio/SoundSpace.h)
     // The developer's /createsound N V (SR_DEV_TOOLS): a sound of ten at the player's place, V % loud, again every 2 s
     // (the sound tries: walk behind a wall and listen); /createsound 0 takes them away.
     struct SoundEmitter {

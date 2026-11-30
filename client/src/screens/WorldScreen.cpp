@@ -2078,7 +2078,7 @@ void WorldScreen::Update(ScreenContext& context, FrameSnapshot& snapshot) {
         }
     }
     if (loadingScreen && UpdateLoading(context, snapshot)) return;
-    UpdateCrowd(context);
+    UpdateCrowd(context, snapshot);
     UpdateCharacters(context, snapshot);
     PoseObjects(context, snapshot);
     StepFootprints(context);

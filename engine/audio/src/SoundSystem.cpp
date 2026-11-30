@@ -125,17 +125,21 @@ bool SoundSystem::Open(std::string& error) { return OpenLoopback(0, error); }
 
 bool SoundSystem::OpenLoopback(int rate, std::string& error) {
     if (!(rate > 0 ? device_.OpenLoopback(rate, error) : device_.Open(error))) return false;
-    voices_.resize(kVoices);
-    for (Voice& v : voices_) {
+    // Every voice the modern sound may use, made now (a device that gives fewer: those, at least the classic's).
+    voices_.clear();
+    voices_.reserve(kModernVoices);
+    for (int i = 0; i < kModernVoices; ++i) {
         ALuint source = 0;
         alGenSources(1, &source);
-        if (alGetError() != AL_NO_ERROR) {
-            error = "cannot make the OpenAL sources";
-            Shutdown();
-            return false;
-        }
-        v.source = source;
+        if (alGetError() != AL_NO_ERROR) break;
+        voices_.emplace_back().source = source;
     }
+    if (voices_.size() < std::size_t(kVoices)) {
+        error = "cannot make the OpenAL sources";
+        Shutdown();
+        return false;
+    }
+    voiceLimit_ = std::min(voiceLimit_, int(voices_.size()));
     // The low-pass filters (ours: the muffled sounds behind walls), when the device has EFX.
     efx_ = false;
     if (ALCdevice* dev = alcGetContextsDevice(alcGetCurrentContext()); dev != nullptr && alcIsExtensionPresent(dev, "ALC_EXT_EFX") == ALC_TRUE) {
@@ -176,8 +180,8 @@ bool SoundSystem::OpenLoopback(int rate, std::string& error) {
         }
         alGetError();
     }
-    alDistanceModel(AL_INVERSE_DISTANCE_CLAMPED);
-    SetDistances(reference_, farthest_);
+    // The loudness by distance is ours (SetHearing, in each voice's gain); OpenAL places the sounds, no falloff of its own.
+    alDistanceModel(AL_NONE);
     return true;
 }
 
@@ -216,6 +220,8 @@ void SoundSystem::Shutdown() {
         if (buffer != 0) alDeleteBuffers(1, &buffer);
     }
     clips_.clear();
+    loading_.clear();
+    clipBytes_ = 0;
     pending_.clear();
     musicPath_.clear();
     device_.Close();
@@ -225,7 +231,7 @@ void SoundSystem::SetGain(Channel channel, float gain) {
     gains_[std::size_t(channel)] = std::clamp(gain, 0.0f, 1.0f);
     if (!device_.IsOpen()) return;
     for (const Voice& v : voices_) {
-        if (v.busy && v.channel == channel) alSourcef(Id(v.source), AL_GAIN, VoiceGain(v));
+        if (v.busy && v.channel == channel) alSourcef(Id(v.source), AL_GAIN, Audible(v));
     }
     // The music's sources follow in UpdateStreams.
 }
@@ -241,13 +247,34 @@ void SoundSystem::SetListener(Vec3 position, Vec3 forward, Vec3 up) {
     listener_ = position;
 }
 
-void SoundSystem::SetDistances(float reference, float farthest) {
-    reference_ = std::max(1.0f, reference);
-    farthest_ = std::max(reference_, farthest);
-    for (const Voice& v : voices_) {
-        alSourcef(Id(v.source), AL_REFERENCE_DISTANCE, reference_);
-        alSourcef(Id(v.source), AL_MAX_DISTANCE, farthest_);
-    }
+void SoundSystem::SetHearing(float nearDistance, float farDistance, float floorDb, int copies) {
+    near_ = std::max(1.0f, nearDistance);
+    far_ = std::max(near_ + 1.0f, farDistance);
+    floorDb_ = std::min(0.0f, floorDb);
+    copies_ = std::max(1, copies);
+}
+
+void SoundSystem::SetVoiceLimit(int voices) {
+    voiceLimit_ = std::clamp(voices, std::min(kVoices, int(voices_.size())), voices_.empty() ? kModernVoices : int(voices_.size()));
+}
+
+float SoundSystem::Distance(Vec3 p) const {
+    const float dx = p.x - listener_.x, dy = p.y - listener_.y, dz = p.z - listener_.z;
+    return std::sqrt(dx * dx + dy * dy + dz * dz);
+}
+
+float SoundSystem::DistanceGain(Vec3 position) const {
+    const float d = Distance(position);
+    if (d <= near_) return 1.0f;
+    if (d >= far_) return 0.0f;
+    // Linear in decibels (the original's volume is DirectSound's, in hundredths of a decibel).
+    return std::pow(10.0f, floorDb_ * (d - near_) / (far_ - near_) / 20.0f);
+}
+
+float SoundSystem::Audible(const Voice& v) const {
+    if (!v.positional) return VoiceGain(v);
+    const float muffle = std::clamp(v.muffle, 0.0f, 1.0f);
+    return VoiceGain(v) * DistanceGain(v.position) * (1.0f + (kMuffledGain - 1.0f) * muffle);
 }
 
 SoundSystem::Clip& SoundSystem::Request(std::string_view path) {
@@ -255,6 +282,7 @@ SoundSystem::Clip& SoundSystem::Request(std::string_view path) {
     auto it = clips_.find(key);
     if (it == clips_.end()) {
         auto clip = std::make_unique<Clip>();
+        loading_.push_back(clip.get());
         clip->path = key;
         clip->task = std::make_shared<Clip::Task>();
         jobs_.Run(
@@ -288,9 +316,14 @@ void SoundSystem::Play(std::string_view path, Channel channel, float volume) {
 
 void SoundSystem::PlayAt(std::string_view path, Channel channel, Vec3 position, float volume) {
     if (!device_.IsOpen() || path.empty()) return;
+    ++positionalPlayed;
+    // Past the hearing range: not started (not even read).
+    if (Distance(position) >= far_) {
+        ++tooFar;
+        return;
+    }
     Clip& clip = Request(path);
     Pending p{clip.path, channel, volume, true, position, 0.0f, 0, now_};
-    ++positionalPlayed;
     if (occluded) p.muffle = std::clamp(occluded(listener_, position), 0.0f, 1.0f);
     if (p.muffle > 0.0f) ++muffled;
     if (clip.state == Clip::State::Ready) Start(p, clip);
@@ -317,14 +350,56 @@ void SoundSystem::StopLoop(std::uint32_t loop) {
 
 float SoundSystem::VoiceGain(const Voice& v) const { return v.volume * gains_[std::size_t(v.channel)]; }
 
-SoundSystem::Voice* SoundSystem::FreeVoice() {
-    Voice* oldest = nullptr;
-    for (Voice& v : voices_) {
-        if (!v.busy) return &v;
-        if (v.loop == 0 && (oldest == nullptr || v.started < oldest->started)) oldest = &v;
+SoundSystem::Voice* SoundSystem::VoiceFor(const Pending& p, const Clip& clip) {
+    // How loud the new one would play (a sound at the listener, an ambience: louder than any at a place).
+    const float loud = p.positional ? std::clamp(p.volume, 0.0f, 1.0f) * gains_[std::size_t(p.channel)] * DistanceGain(p.position) *
+                                          (1.0f + (kMuffledGain - 1.0f) * std::clamp(p.muffle, 0.0f, 1.0f))
+                                    : 2.0f;
+    const auto cutFor = [&](Voice& v) {
+        const double d = Distance(v.position);
+        cutNearest = cut == 0 ? d : std::min(cutNearest, d);
+        ++cut;
+        cutDistance += d;
+        Release(v);
+        return &v;
+    };
+    // Its file's copies: at most copies_ at once; the quietest of them gives way to a louder one.
+    if (p.positional && p.loop == 0) {
+        int count = 0;
+        Voice* quietestCopy = nullptr;
+        for (Voice& v : voices_) {
+            if (!v.busy || v.clip != &clip || v.loop != 0 || !v.positional) continue;
+            ++count;
+            if (quietestCopy == nullptr || Audible(v) < Audible(*quietestCopy)) quietestCopy = &v;
+        }
+        if (count >= copies_) {
+            if (quietestCopy == nullptr || Audible(*quietestCopy) >= loud) {
+                ++copiesBusy;
+                return nullptr;
+            }
+            return cutFor(*quietestCopy);
+        }
     }
-    if (oldest != nullptr) Release(*oldest); // every voice busy: the oldest one-shot is cut
-    return oldest;
+    // A free voice within the limit, else the quietest one-shot at a place (the ambience and the sounds at the listener
+    // stay).
+    Voice* quiet = nullptr;
+    float quietGain = 0.0f;
+    const std::size_t limit = std::min(voices_.size(), std::size_t(std::max(1, voiceLimit_)));
+    for (std::size_t i = 0; i < limit; ++i) {
+        Voice& v = voices_[i];
+        if (!v.busy) return &v;
+        if (v.loop != 0 || !v.positional) continue;
+        const float a = Audible(v);
+        if (quiet == nullptr || a < quietGain) {
+            quiet = &v;
+            quietGain = a;
+        }
+    }
+    if (quiet == nullptr || quietGain >= loud) {
+        ++quietest;
+        return nullptr;
+    }
+    return cutFor(*quiet);
 }
 
 void SoundSystem::Muffle(Voice& v, float muffle) {
@@ -373,8 +448,9 @@ void SoundSystem::Release(Voice& v) {
 }
 
 void SoundSystem::Start(const Pending& p, Clip& clip) {
-    Voice* v = FreeVoice();
+    Voice* v = VoiceFor(p, clip);
     if (v == nullptr) return;
+    if (p.positional) ++positionalStarted;
     v->busy = true;
     v->channel = p.channel;
     v->volume = std::clamp(p.volume, 0.0f, 1.0f);
@@ -385,7 +461,6 @@ void SoundSystem::Start(const Pending& p, Clip& clip) {
     const ALuint source = Id(v->source);
     alSourcei(source, AL_BUFFER, ALint(clip.buffer));
     alSourcei(source, AL_LOOPING, p.loop != 0 ? AL_TRUE : AL_FALSE);
-    alSourcef(source, AL_GAIN, VoiceGain(*v));
     v->positional = p.positional;
     v->position = p.position;
     v->target = p.muffle;
@@ -406,6 +481,7 @@ void SoundSystem::Start(const Pending& p, Clip& clip) {
         alSourcei(source, AL_SOURCE_RELATIVE, AL_TRUE);
         alSourcefv(source, AL_POSITION, zero);
     }
+    alSourcef(source, AL_GAIN, Audible(*v));
     alSourcePlay(source);
 }
 
@@ -414,9 +490,11 @@ void SoundSystem::Update(double dt) {
     SR_ZONE("audio: update");
     now_ += std::max(0.0, dt);
 
-    // Clips decoded since the last frame.
-    for (auto& [key, clip] : clips_) {
-        if (clip->state != Clip::State::Loading || !clip->task->done.load(std::memory_order_acquire)) continue;
+    // Clips decoded since the last frame (those still decoding alone looked at).
+    std::erase_if(loading_, [&](Clip* clip) {
+        if (clip->state != Clip::State::Loading) return true;
+        if (!clip->task->done.load(std::memory_order_acquire)) return false;
+        const std::string& key = clip->path;
         Clip::Task& task = *clip->task;
         if (task.ok && !task.pcm.samples.empty()) {
             ALuint buffer = 0;
@@ -426,6 +504,7 @@ void SoundSystem::Update(double dt) {
                 clip->buffer = buffer;
                 clip->bytes = task.pcm.samples.size() * 2;
                 clip->state = Clip::State::Ready;
+                clipBytes_ += clip->bytes;
             } else {
                 alDeleteBuffers(1, &buffer);
                 clip->state = Clip::State::Failed;
@@ -436,7 +515,8 @@ void SoundSystem::Update(double dt) {
             if (!task.ok) core::LogWarning("audio: {}: {}", key, task.error);
         }
         clip->task.reset(); // the samples are OpenAL's now
-    }
+        return true;
+    });
 
     // Sounds waiting for their clip: started, or dropped when too late (a loop waits).
     std::erase_if(pending_, [&](const Pending& p) {
@@ -461,6 +541,12 @@ void SoundSystem::Update(double dt) {
             else if (!occluded) v.target = 0.0f;
             if (std::abs(v.target - v.muffle) > 0.005f) Muffle(v, v.muffle + (v.target - v.muffle) * ease);
         }
+    }
+    // The sounds at a place as loud as the listener's distance makes them now (it moves).
+    for (const Voice& v : voices_) {
+        if (v.busy && v.positional) alSourcef(Id(v.source), AL_GAIN, Audible(v));
+    }
+    if (efx_) {
         if (reverbSlot_ != 0 && now_ - reverbAt_ >= 0.05 &&
             (std::abs(reverbWantAmount_ - reverbAmount_) > 0.01f || std::abs(reverbWantDecay_ - reverbDecay_) > 0.02f)) {
             reverbAt_ = now_;
@@ -484,8 +570,8 @@ void SoundSystem::Update(double dt) {
 }
 
 void SoundSystem::TrimClips() {
-    std::size_t total = 0;
-    for (const auto& [key, clip] : clips_) total += clip->bytes;
+    if (clipBytes_ <= kClipBudgetBytes) return;
+    std::size_t& total = clipBytes_;
     while (total > kClipBudgetBytes) {
         // The least recently used clip no voice plays.
         Clip* victim = nullptr;

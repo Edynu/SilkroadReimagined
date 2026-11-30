@@ -1,5 +1,7 @@
 #include "audio/GameAudio.h"
 
+#include <format>
+
 #include <algorithm>
 #include <atomic>
 #include <cctype>
@@ -119,6 +121,15 @@ void GameAudio::SetLevels(const core::AudioOptions& options) {
 }
 
 void GameAudio::SetListener(glm::vec3 eye, glm::vec3 forward, glm::vec3 up) { sound_.SetListener(ToAudio(eye), ToAudio(forward), ToAudio(up)); }
+
+std::string GameAudio::Report() const {
+    const audio::SoundSystem& s = sound_;
+    return std::format("sounds at a place: {} asked, {} started; not started: {} past the hearing range, {} with their file's copies "
+                       "busy, {} the quietest with every voice busy; {} cut for louder ones ({:.0f} away on average, the nearest "
+                       "{:.0f}); {} muffled; {} voices",
+                       s.positionalPlayed, s.positionalStarted, s.tooFar, s.copiesBusy, s.quietest, s.cut,
+                       s.cut > 0 ? s.cutDistance / double(s.cut) : 0.0, s.cutNearest, s.muffled, s.VoiceLimit());
+}
 
 void GameAudio::SetOcclusion(std::function<float(glm::vec3 ear, glm::vec3 sound)> occluded) {
     if (!occluded) {

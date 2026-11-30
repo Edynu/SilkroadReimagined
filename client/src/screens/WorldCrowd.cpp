@@ -16,6 +16,7 @@
 #include <imgui.h>
 
 #include "audio/GameAudio.h"
+#include "audio/SoundSpace.h"
 #include "sr/assets/Dress.h"
 #include "sr/assets/GameData.h"
 #include "sr/assets/ItemGlow.h"
@@ -391,6 +392,9 @@ struct WorldScreen::Crowd {
     };
     std::vector<Later> secondSwings, hitSounds;
     double placeAt = -1.0; // the area's music and ambience looked up again from then
+    // The Beta page's muffled sounds and the room's echo (the game's, audio/SoundSpace.h), the depth cube on the ground
+    // under the camera (where a player would stand; the camera stays the ear). --sound-occlusion true|false for a run.
+    SoundSpace space;
 };
 
 void WorldScreen::StartCrowd(ScreenContext& context, std::size_t shown) {
@@ -406,6 +410,7 @@ void WorldScreen::StartCrowd(ScreenContext& context, std::size_t shown) {
     }
     k->chosenSkill = context.config.GetString("walker-skill", "");
     k->sounds = context.config.GetBool("crowd-sounds", true);
+    if (context.config.Has("sound-occlusion") && context.options != nullptr) context.options->beta.soundOcclusion = context.config.GetBool("sound-occlusion", false);
     // The list's monsters stay (as characterdata rows); its player models give way to the game's
     // figures. The list's models go back; the walkers wait for their looks.
     for (CharacterModel& m : characterModels_) {
@@ -427,10 +432,15 @@ void WorldScreen::ExitCrowd(ScreenContext& context) {
     context.jobs.Wait(crowd_->tablesJob);
     context.jobs.Wait(crowd_->planJob);
     core::LogInfo("world: crowd: {} skills cast, {} hits landed", crowd_->casts, crowd_->landed);
+    if (context.audio != nullptr && crowd_->sounds) {
+        core::LogInfo("world: crowd: {}", context.audio->Report());
+        crowd_->space.Off(*context.audio);
+        context.audio->Silence();
+    }
     crowd_.reset();
 }
 
-void WorldScreen::UpdateCrowd(ScreenContext& context) {
+void WorldScreen::UpdateCrowd(ScreenContext& context, FrameSnapshot& snapshot) {
     if (!crowd_) return;
     SR_ZONE("world: crowd");
     Crowd& k = *crowd_;
@@ -522,6 +532,26 @@ void WorldScreen::UpdateCrowd(ScreenContext& context) {
         const glm::vec3 eye(camera_.targetX, camera_.targetY, camera_.targetZ);
         const glm::vec3 dir(std::cos(camera_.pitch) * std::sin(camera_.yaw), std::sin(camera_.pitch), std::cos(camera_.pitch) * std::cos(camera_.yaw));
         audio->SetListener(eye, dir, glm::vec3(0.0f, 1.0f, 0.0f));
+        // The muffled sounds and the echo: the cube's head on what stands under the camera (a roof, the ground), 15 over it.
+        const bool space = context.options != nullptr && context.options->beta.soundOcclusion && !dungeon_;
+        const int ex = originX_ + int(std::floor(eye.x / assets::kRegionSize)), ez = originY_ + int(std::floor(eye.z / assets::kRegionSize));
+        glm::vec3 head = eye;
+        bool headFound = false;
+        if (space && ex >= 0 && ex < 256 && ez >= 0 && ez < 128) {
+            game::proto::WorldPosition under{assets::RegionId(ex, ez), eye.x - float(ex - originX_) * assets::kRegionSize, eye.y,
+                                             eye.z - float(ez - originY_) * assets::kRegionSize};
+            if (float floor = 0.0f; GroundHeight(under, floor)) {
+                head.y = floor + 15.0f;
+                headFound = true;
+            }
+        }
+        SoundSpace::Request(snapshot.scene, space, headFound ? &head : nullptr);
+        k.space.Listen(context, *audio, space, [this](glm::vec3 p, float& ground) {
+            const int rx = originX_ + int(std::floor(p.x / assets::kRegionSize)), rz = originY_ + int(std::floor(p.z / assets::kRegionSize));
+            if (dungeon_ || rx < 0 || rx > 255 || rz < 0 || rz > 127) return false;
+            return navWorld_.TerrainHeight(assets::RegionId(rx, rz), p.x - float(rx - originX_) * assets::kRegionSize,
+                                           p.z - float(rz - originY_) * assets::kRegionSize, ground);
+        });
         if (now >= k.placeAt) {
             k.placeAt = now + 1.0;
             const int rx = originX_ + int(std::floor(eye.x / assets::kRegionSize)), rz = originY_ + int(std::floor(eye.z / assets::kRegionSize));

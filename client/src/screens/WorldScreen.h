@@ -550,7 +550,7 @@ private:
     struct Crowd;
     std::shared_ptr<Crowd> crowd_;
     void StartCrowd(ScreenContext& context, std::size_t shown);
-    void UpdateCrowd(ScreenContext& context);
+    void UpdateCrowd(ScreenContext& context, FrameSnapshot& snapshot);
     void CrowdTools(); // the World tools' sliders (players and monsters shown)
     bool CrowdWaiting() const; // its walkers not dressed yet
     void ExitCrowd(ScreenContext& context);

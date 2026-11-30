@@ -105,6 +105,7 @@ add_executable(SroReimagined
     src/play/PlayScreen.cpp
     src/play/PlayPortraits.cpp
     src/audio/GameAudio.cpp
+    src/audio/SoundSpace.cpp
     src/play/PlayEffects.cpp
     src/play/PlayParty.cpp
     src/play/PlayAutoPotion.cpp

@@ -60,6 +60,10 @@
 //   --skin-arena-mib N (256): every live skinned character's vertices (32 bytes each), skinned once a frame for every view; one
 //     past it is not drawn until some leave
 //   --depth-prepass false: the scene without its depth pre-pass (each pixel then shaded by every surface drawn over it; for comparing)
+//   --sound-range NEAR,FAR[,FLOOR_DB[,COPIES]]: the hearing range for tries (full within NEAR, falling linearly in decibels to
+//     FLOOR_DB at FAR, none started past it; COPIES of one file at once; defaults 250,1500,-40,4); --sound-voices N: the
+//     voices at once whatever the sound's mode (the classic 48, the modern 128); the end of a run reports the sounds' counts
+//   --crowd-sounds false: the world screen's walkers silent (on by default: their skills', hits' and moans' sounds)
 //   --shadow-look sun,widest,height,amount,low,high: the sun shadows' look for tuning (the soft shadows' sun size, their
 //     widest penumbra, a caster's height and how much lighter its shadow is there, the terminator's N.L range; an empty
 //     value keeps its default: 0.0093,10,400,0.45,-0.15,0.25; sun 0 turns the soft shadows off); the end of a

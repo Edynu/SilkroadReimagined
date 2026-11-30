@@ -50,6 +50,18 @@ public:
     bool Occluding() const { return bool(sound_.occluded); }
     // The room's echo (ours, experimental): 0 none .. 1, its length in seconds.
     void SetReverb(float amount, float decay) { sound_.SetReverb(amount, decay); }
+    // The modern sound (the Beta page's muffled sounds and echo) plays more voices at once than the classic's 48
+    // (audio::SoundSystem::kModernVoices); --sound-voices N (ForceVoices) holds N whatever the mode, for tries.
+    void SetModern(bool modern) { sound_.SetVoiceLimit(forcedVoices_ > 0 ? forcedVoices_ : modern ? audio::SoundSystem::kModernVoices : audio::SoundSystem::kVoices); }
+    void ForceVoices(int voices) {
+        forcedVoices_ = voices;
+        if (voices > 0) sound_.SetVoiceLimit(voices);
+    }
+    // The hearing range and the copies of one file at once (audio::SoundSystem::SetHearing; --sound-range for tries).
+    void SetHearing(float nearDistance, float farDistance, float floorDb, int copies) { sound_.SetHearing(nearDistance, farDistance, floorDb, copies); }
+    // The sounds at a place since the start, for a run's end: asked, started, past the hearing range, their file's copies
+    // busy, given up as the quietest, cut for louder ones (and how far those were), muffled; the voices used.
+    std::string Report() const;
 
     // The Audio page's three levels and mutes, applied at once (the Options window calls it on every
     // change of a slider or a mute, and again with the kept levels on Cancel).
@@ -138,6 +150,7 @@ private:
     core::JobCounter tablesJob_;
     std::minstd_rand random_{0x5EED};
     double now_ = 0.0;
+    int forcedVoices_ = 0;
     std::unordered_map<std::uint32_t, std::string> lastSkill_; // attacker -> its last skill's key
     std::unordered_map<std::string, std::string> voiceObjects_; // codename -> effectsound object
     // The place's sound.

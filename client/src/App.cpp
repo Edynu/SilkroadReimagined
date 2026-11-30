@@ -161,6 +161,23 @@ int Run(const core::Config& config) {
     if (audioOn && audio.Open(levels, error, loopbackRate)) {
         audioName = audio.engine().device().DeviceName() + " (" + audio.engine().device().Implementation() + ")";
         core::LogInfo("audio: {}", audioName);
+        // For tries: --sound-range NEAR,FAR[,FLOOR_DB[,COPIES]] the hearing range (audio::SoundSystem::SetHearing; an empty
+        // value keeps its default), --sound-voices N the voices at once whatever the sound's mode.
+        if (const std::string range = config.GetString("sound-range", ""); !range.empty()) {
+            float values[4] = {audio::SoundSystem::kHearNear, audio::SoundSystem::kHearFar, audio::SoundSystem::kHearFloorDb,
+                               float(audio::SoundSystem::kCopies)};
+            std::size_t field = 0;
+            for (std::string_view rest = range; field < std::size(values); ++field) {
+                const std::size_t comma = rest.find(',');
+                const std::string value(rest.substr(0, comma));
+                if (!value.empty()) values[field] = std::strtof(value.c_str(), nullptr);
+                if (comma == std::string_view::npos) break;
+                rest = rest.substr(comma + 1);
+            }
+            audio.SetHearing(values[0], values[1], values[2], int(values[3]));
+            core::LogInfo("audio: hearing range {} .. {} (floor {} dB), {} copies of a file", values[0], values[1], values[2], int(values[3]));
+        }
+        if (const int voices = config.GetInt("sound-voices", 0); voices > 0) audio.ForceVoices(voices);
     } else if (!audioOn) {
         audioName = "off (--audio false)";
     } else {
