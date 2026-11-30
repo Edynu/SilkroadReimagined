@@ -7,8 +7,10 @@
 #   powershell -ExecutionPolicy Bypass -File scripts\package-client.ps1
 #
 # The game folder is not in the package: the client asks the player for it on the first start (src/PlayerStart.h).
-# Our content packs (Rei*.pk2, built apart from this repo: they hold game files and are never committed) go beside the
-# exe when -Content names their folder (default build\content, when it holds any); the launcher's updates carry them.
+# Our content packs (built apart from this repo: they hold game files and are never committed): -Content names the folder
+# of their sources (a folder each: ReiData\, ReiMap\, ...), and each goes into the package as a folder <Name>.pk2\ of
+# its files. A client patch lists them one by one ("ReiData.pk2/res/..."): the launcher downloads only a changed file and
+# writes the pack on the player's PC; the client also reads such a folder as the pack it stands for (this zip's).
 param(
     [string]$Name = 'SroReimagined',
     [string]$Out = '',
@@ -29,13 +31,16 @@ New-Item -ItemType Directory -Force $folder | Out-Null
 # The exe and the DLLs the build put beside it (OpenAL, OpenSSL).
 Copy-Item $exe $folder
 Get-ChildItem $build -Filter *.dll | Copy-Item -Destination $folder
-# Our content packs.
-if (-not $Content) { $Content = Join-Path $root 'build\content' }
-$packs = @()
-if (Test-Path $Content) { $packs = @(Get-ChildItem $Content -Filter 'Rei*.pk2') }
-foreach ($pack in $packs) {
-    Copy-Item $pack.FullName $folder
-    Write-Host "Content: $($pack.Name) ($([math]::Round($pack.Length / 1MB, 1)) MB)"
+# Our content packs, each a folder <Name>.pk2\ of its files.
+if ($Content) {
+    if (-not (Test-Path $Content)) { throw "no content folder: $Content" }
+    foreach ($source in @(Get-ChildItem $Content -Directory | Where-Object Name -like 'Rei*')) {
+        $target = Join-Path $folder "$($source.Name).pk2"
+        Copy-Item $source.FullName $target -Recurse
+        $files = @(Get-ChildItem $target -Recurse -File)
+        $bytes = ($files | Measure-Object Length -Sum).Sum
+        Write-Host "Content: $($source.Name).pk2 ($($files.Count) files, $([math]::Round($bytes / 1MB, 1)) MB)"
+    }
 }
 
 # The Visual C++ runtime from Visual Studio's redistributable folder (Microsoft allows it beside the program).
@@ -74,7 +79,8 @@ Needs
 Files
   SroReimagined.cfg   your settings (the game folder)
   SroReimagined.log   what happened in the last run: send it along with a bug report
-  Rei*.pk2            our additions (models, places, ...), read before the original game's files
+  Rei*.pk2            our additions (models, places, ...), read before the original game's files (a pack, or a
+                      folder of that name: the launcher keeps them up to date)
 
 License: AGPL-3.0-or-later. It is free software: its source code is open to everyone.
 "@ | Set-Content (Join-Path $folder 'README.txt') -Encoding ascii

@@ -145,7 +145,7 @@ bool MountGameArchives(FileSystem& fs, const std::filesystem::path& gameDir, std
 
 // Our content packs: every Rei*.pk2 in `folder` (ReiData.pk2, ReiMap.pk2, ...: files of ours, at the original's paths or
 // paths of their own, shipped by the launcher's updates; the original archives are never changed), above the original
-// archives (kContentPriority). Where two packs hold one path, the later name wins (ReiData_Patch.pk2 over ReiData.pk2).
+// archives (kContentPriority). A folder of that name is read as the pack it stands for (a package's unpacked one). Where two packs hold one path, the later name wins (ReiData_Patch.pk2 over ReiData.pk2).
 // Each pack's name, version (the text of its reimagined\version.txt; "-" without one) and files in `mounted`. A folder
 // without packs is no error; a pack that does not open is (a broken update: none of them is mounted then).
 struct MountedPack {

@@ -251,7 +251,7 @@ bool MountContentPacks(FileSystem& fs, const std::filesystem::path& folder, std:
     if (!sfs::is_directory(folder, ec)) return true;
     std::vector<sfs::path> packs;
     for (const auto& entry : sfs::directory_iterator(folder, ec)) {
-        if (!entry.is_regular_file(ec)) continue;
+        if (!entry.is_regular_file(ec) && !entry.is_directory(ec)) continue;
         const std::string name = entry.path().filename().string();
         std::string lower = name;
         for (char& ch : lower) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
@@ -259,26 +259,39 @@ bool MountContentPacks(FileSystem& fs, const std::filesystem::path& folder, std:
     }
     // Opened all before any is mounted (one that fails mounts none); the later name tried first.
     std::sort(packs.begin(), packs.end(), [](const sfs::path& a, const sfs::path& b) { return a.filename().string() > b.filename().string(); });
-    std::vector<Pk2Archive> archives(packs.size());
+    std::vector<std::unique_ptr<IFileSource>> sources;
     std::vector<MountedPack> found;
-    for (std::size_t i = 0; i < packs.size(); ++i) {
-        if (!archives[i].Open(packs[i], error)) {
-            error = packs[i].filename().string() + ": " + error;
-            return false;
-        }
+    for (const sfs::path& pack : packs) {
         MountedPack m;
-        m.name = packs[i].filename().string();
-        m.files = archives[i].Files().size();
+        m.name = pack.filename().string();
         m.version = "-";
-        if (const Pk2Archive::File* v = archives[i].Find("reimagined\\version.txt")) {
-            const auto bytes = archives[i].Read(*v);
+        std::unique_ptr<IFileSource> source;
+        if (sfs::is_directory(pack, ec)) {
+            auto dir = std::make_unique<DirectorySource>(pack);
+            std::vector<std::string> list;
+            dir->ListFiles(list);
+            m.files = list.size();
+            m.name += " (a folder)";
+            source = std::move(dir);
+        } else {
+            Pk2Archive archive;
+            if (!archive.Open(pack, error)) {
+                error = m.name + ": " + error;
+                return false;
+            }
+            m.files = archive.Files().size();
+            source = std::make_unique<Pk2Source>(std::move(archive));
+        }
+        if (auto v = source->Read(core::NormalizeAssetPath("reimagined\\version.txt"))) {
+            const auto bytes = v->Bytes();
             std::string text(reinterpret_cast<const char*>(bytes.data()), bytes.size());
             while (!text.empty() && (text.back() == '\n' || text.back() == '\r' || text.back() == ' ')) text.pop_back();
             if (!text.empty()) m.version = text.substr(0, 64);
         }
         found.push_back(std::move(m));
+        sources.push_back(std::move(source));
     }
-    for (auto& archive : archives) fs.Mount(std::make_unique<Pk2Source>(std::move(archive)), FileSystem::kContentPriority);
+    for (auto& source : sources) fs.Mount(std::move(source), FileSystem::kContentPriority);
     mounted.insert(mounted.end(), found.begin(), found.end());
     return true;
 }
