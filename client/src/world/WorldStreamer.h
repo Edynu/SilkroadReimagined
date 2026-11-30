@@ -29,6 +29,7 @@
 #include "sr/game/NavLoader.h"
 #include "sr/gfx/AssetStore.h"
 #include "world/AttachedEffects.h"
+#include "world/CameraCollision.h"
 #include "sr/gfx/Effects.h"
 
 namespace sr::client {
@@ -131,6 +132,15 @@ public:
     // against every placed object's drawn triangles whose camera switch is on (world/CameraCollision.h); `t` the
     // nearest crossing as a share of the way. False: none.
     bool CameraHit(const gfx::AssetStore& assets, const glm::vec3& from, const glm::vec3& to, float& t) const;
+    // Each frame: the placed objects whose models came in since get their camera meshes ready (CameraHit's list).
+    void ResolveCameras(const gfx::AssetStore& assets);
+    // CameraHit's time over the run (for the end's report): calls, objects tested a call, ms a call.
+    struct CameraStats {
+        std::uint64_t calls = 0;
+        double ms = 0.0;
+        std::size_t objects = 0;
+    };
+    CameraStats GetCameraStats() const { return {cameraCalls_, cameraMs_, cameras_.size()}; }
 
 private:
     struct Region {
@@ -155,6 +165,7 @@ private:
         gfx::AssetId model;
         std::array<float, 12> world{}; // where it stands (its instance's rows)
         AttachedEffects effects; // its model's own effects, once started
+        std::int32_t camera = -1; // its entry in cameras_ (-1: none, or its model not in yet)
     };
     struct ObjectModel {
         gfx::AssetId model;
@@ -174,6 +185,10 @@ private:
     std::unordered_map<std::uint32_t, Placed> placed_;      // by PlacedKey
     gfx::EffectSystem* effects_ = nullptr;
     std::vector<std::uint32_t> effectsPending_;             // placed keys whose models' effects are not started yet
+    std::vector<std::uint32_t> camerasPending_;             // placed keys whose models' camera meshes are not ready yet
+    std::vector<CameraObject> cameras_;                     // the placed objects the follow camera collides with
+    mutable std::uint64_t cameraCalls_ = 0;
+    mutable double cameraMs_ = 0.0;
     AttachedLighting lighting_;
     std::vector<std::uint32_t> animationsPending_;          // placed keys whose models are not in yet (SetPalettes)
     std::vector<Animated> animated_;

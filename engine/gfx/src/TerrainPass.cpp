@@ -133,7 +133,7 @@ bool TerrainPass::Init(rhi::Device& device, rhi::Format color, rhi::Format depth
         error = "cannot create the terrain pipeline";
         return false;
     }
-    blocks_.reserve(maxBlocks);
+    for (ViewBlocks& v : views_) v.blocks.reserve(maxBlocks);
     water_.reserve(maxBlocks);
     return true;
 }
@@ -152,6 +152,31 @@ void TerrainPass::Shutdown() {
 
 void TerrainPass::Prepare(std::span<const Region> regions, const glm::mat4& viewProj, const glm::vec3& eye,
                           const std::array<float, 3>& lodDistances) {
+    SR_ZONE("render: terrain blocks");
+    regions_.assign(regions.begin(), regions.end());
+    regionTable_.fill(0);
+    for (const Region& region : regions_) {
+        if (region.info == nullptr) continue;
+        const int rx = static_cast<int>(std::floor(region.offset.x / assets::kRegionSize)) + kTableSide / 2;
+        const int rz = static_cast<int>(std::floor(region.offset.z / assets::kRegionSize)) + kTableSide / 2;
+        if (rx >= 0 && rz >= 0 && rx < kTableSide && rz < kTableSide) regionTable_[static_cast<std::size_t>(rz * kTableSide + rx)] = region.info->offset + 1;
+    }
+    Select(views_[kCamera], viewProj, eye, lodDistances, true);
+    // The other views draw nothing until prepared this frame.
+    for (std::size_t v = 1; v < views_.size(); ++v) {
+        views_[v].blocks.clear();
+        views_[v].lodCounts = {};
+    }
+}
+
+void TerrainPass::PrepareView(View view, const glm::mat4& viewProj, const glm::vec3& eye, const std::array<float, 3>& lodDistances) {
+    if (view == kCamera || view >= kViews) return;
+    SR_ZONE("render: terrain blocks (view)");
+    Select(views_[view], viewProj, eye, lodDistances, false);
+}
+
+void TerrainPass::Select(ViewBlocks& view, const glm::mat4& viewProj, const glm::vec3& eye, const std::array<float, 3>& lodDistances,
+                         bool camera) {
     // A block's detail by the flat distance of its centre (its neighbours' the same way: both sides
     // of an edge agree).
     const auto shiftAt = [&](const glm::vec3& corner) -> std::uint32_t {
@@ -161,19 +186,17 @@ void TerrainPass::Prepare(std::span<const Region> regions, const glm::mat4& view
         for (float limit : lodDistances) shift += limit > 0.0f && d > limit ? 1u : 0u;
         return shift;
     };
-    SR_ZONE("render: terrain blocks");
-    blocks_.clear();
+    std::vector<Block>& blocks = view.blocks;
+    blocks.clear();
     lodShifts_.clear();
-    water_.clear();
-    waterLevel_ = -1e38f;
+    if (camera) {
+        water_.clear();
+        waterLevel_ = -1e38f;
+    }
     float nearestWater = 0;
-    regionTable_.fill(0);
-    for (const Region& region : regions) {
-        if (blocks_.size() == maxBlocks_) break;
+    for (const Region& region : regions_) {
+        if (blocks.size() == maxBlocks_) break;
         if (region.info == nullptr) continue;
-        const int rx = static_cast<int>(std::floor(region.offset.x / assets::kRegionSize)) + kTableSide / 2;
-        const int rz = static_cast<int>(std::floor(region.offset.z / assets::kRegionSize)) + kTableSide / 2;
-        if (rx >= 0 && rz >= 0 && rx < kTableSide && rz < kTableSide) regionTable_[static_cast<std::size_t>(rz * kTableSide + rx)] = region.info->offset + 1;
         for (std::uint32_t b = 0; b < kTerrainBlocks; ++b) {
             const TerrainWater& w = region.info->water[b];
             float lo = region.info->blockHeights[b][0], hi = region.info->blockHeights[b][1];
@@ -184,8 +207,8 @@ void TerrainPass::Prepare(std::span<const Region> regions, const glm::mat4& view
             const glm::vec3 corner = region.offset + glm::vec3(static_cast<float>(b % assets::kBlocksPerRegion) * assets::kBlockSize, 0.0f,
                                                                static_cast<float>(b / assets::kBlocksPerRegion) * assets::kBlockSize);
             if (Outside(viewProj, corner + glm::vec3(0, lo, 0), corner + glm::vec3(assets::kBlockSize, hi, assets::kBlockSize))) continue;
-            if (blocks_.size() == maxBlocks_) break;
-            if (w.Visible()) {
+            if (blocks.size() == maxBlocks_) break;
+            if (camera && w.Visible()) {
                 WaterBlock wb;
                 wb.region = region.info->offset;
                 wb.block = b;
@@ -210,47 +233,51 @@ void TerrainPass::Prepare(std::span<const Region> regions, const glm::mat4& view
             const float size = assets::kBlockSize;
             block.neighbours = shiftAt(corner - glm::vec3(size, 0, 0)) | shiftAt(corner + glm::vec3(size, 0, 0)) << 8 |
                                shiftAt(corner - glm::vec3(0, 0, size)) << 16 | shiftAt(corner + glm::vec3(0, 0, size)) << 24;
-            blocks_.push_back(block);
+            blocks.push_back(block);
             lodShifts_.push_back(static_cast<std::uint8_t>(shiftAt(corner)));
         }
     }
     // The blocks by their detail, finest first (a draw each).
-    lodCounts_ = {};
-    for (std::uint8_t s : lodShifts_) ++lodCounts_[s];
-    if (lodCounts_[0] != blocks_.size()) {
-        lodOrder_.resize(blocks_.size());
+    view.lodCounts = {};
+    for (std::uint8_t s : lodShifts_) ++view.lodCounts[s];
+    if (view.lodCounts[0] != blocks.size()) {
+        lodOrder_.resize(blocks.size());
         for (std::size_t i = 0; i < lodOrder_.size(); ++i) lodOrder_[i] = std::uint32_t(i);
         std::stable_sort(lodOrder_.begin(), lodOrder_.end(), [&](std::uint32_t a, std::uint32_t b) { return lodShifts_[a] < lodShifts_[b]; });
-        lodSorted_.resize(blocks_.size());
-        for (std::size_t i = 0; i < lodOrder_.size(); ++i) lodSorted_[i] = blocks_[lodOrder_[i]];
-        blocks_.swap(lodSorted_);
+        lodSorted_.resize(blocks.size());
+        for (std::size_t i = 0; i < lodOrder_.size(); ++i) lodSorted_[i] = blocks[lodOrder_[i]];
+        blocks.swap(lodSorted_);
     }
     // The water blocks before the ice (the modern water draws them with different shaders).
-    iceFirst_ = static_cast<std::size_t>(std::stable_partition(water_.begin(), water_.end(), [](const WaterBlock& w) { return w.type != 1; }) -
-                                         water_.begin());
+    if (camera) {
+        iceFirst_ = static_cast<std::size_t>(std::stable_partition(water_.begin(), water_.end(), [](const WaterBlock& w) { return w.type != 1; }) -
+                                             water_.begin());
+    }
 }
 
 void TerrainPass::Draw(rhi::CommandList& cmd, const glm::mat4& viewProj, const GeometryPool& pool, std::uint64_t frame,
-                       bool afterPrepass) const {
+                       bool afterPrepass, View view) const {
     SR_ZONE("render: terrain");
-    Record(cmd, afterPrepass ? afterDepth_ : pipeline_, viewProj, pool, frame);
+    if (view >= kViews) return;
+    Record(cmd, afterPrepass ? afterDepth_ : pipeline_, viewProj, pool, frame, views_[view]);
 }
 
 void TerrainPass::DrawDepth(rhi::CommandList& cmd, const glm::mat4& viewProj, const GeometryPool& pool, std::uint64_t frame) const {
     SR_ZONE("render: terrain depth");
-    Record(cmd, depthOnly_, viewProj, pool, frame);
+    Record(cmd, depthOnly_, viewProj, pool, frame, views_[kCamera]);
 }
 
 void TerrainPass::Record(rhi::CommandList& cmd, rhi::PipelineHandle pipeline, const glm::mat4& viewProj, const GeometryPool& pool,
-                         std::uint64_t frame) const {
-    if (blocks_.empty()) return;
-    const std::size_t bytes = sizeof(Constants) + blocks_.size() * sizeof(Block);
+                         std::uint64_t frame, const ViewBlocks& view) const {
+    const std::vector<Block>& blocks = view.blocks;
+    if (blocks.empty()) return;
+    const std::size_t bytes = sizeof(Constants) + blocks.size() * sizeof(Block);
     const rhi::TransientAllocation alloc = device_->AllocateTransient(bytes, 16);
     if (alloc.cpu == nullptr) return;
     Constants constants;
     constants.pool = pool.Address();
     std::memcpy(alloc.cpu, &constants, sizeof(constants));
-    std::memcpy(static_cast<std::byte*>(alloc.cpu) + sizeof(constants), blocks_.data(), blocks_.size() * sizeof(Block));
+    std::memcpy(static_cast<std::byte*>(alloc.cpu) + sizeof(constants), blocks.data(), blocks.size() * sizeof(Block));
 
     Push push;
     push.viewProj = viewProj;
@@ -261,7 +288,7 @@ void TerrainPass::Record(rhi::CommandList& cmd, rhi::PipelineHandle pipeline, co
     // each level of detail (16 x 16 tiles a block, 8 x 8, 4 x 4, 2 x 2).
     std::uint32_t first = 0;
     for (std::uint32_t shift = 0; shift < 4; ++shift) {
-        const std::uint32_t count = lodCounts_[shift];
+        const std::uint32_t count = view.lodCounts[shift];
         if (count == 0) continue;
         push.lodBase = first;
         push.lodShift = shift;
@@ -324,7 +351,7 @@ void TerrainPass::DrawWater(rhi::CommandList& cmd, const glm::mat4& viewProj, st
 
 void TerrainPass::DrawShadows(rhi::CommandList& cmd, const glm::mat4& viewProj, std::uint64_t frame, const GeometryPool& pool,
                               std::span<const Shadow> shadows, std::uint32_t texture) const {
-    if (shadows.empty() || blocks_.empty()) return;
+    if (shadows.empty() || views_[kCamera].blocks.empty()) return;
     SR_ZONE("render: blob shadows");
     const std::size_t tableBytes = sizeof(regionTable_);
     const std::size_t bytes = sizeof(ShadowConstants) + tableBytes + shadows.size() * sizeof(Shadow);

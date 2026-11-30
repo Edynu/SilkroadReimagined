@@ -107,6 +107,9 @@ public:
     WorldScreen() = default;
     explicit WorldScreen(Backdrop backdrop) : backdrop_(backdrop) {}
     // A fly camera's eye (relative to the origin region's south-west corner) and angles.
+    // Stage slots posed every frame whatever their distance (the player's own character, the selection; kNoSlot: none).
+    static constexpr std::size_t kNoSlot = ~std::size_t{0};
+    void SetAlwaysPosed(std::size_t player, std::size_t selected) { alwaysPosed_ = {player, selected}; }
     void SetView(float x, float y, float z, float yaw, float pitch) {
         camera_.targetX = x;
         camera_.targetY = y;
@@ -463,6 +466,12 @@ private:
         double stepMs = -1.0;
         std::vector<assets::ResourceData::AnimationEvent> steps;
         anim::SkeletonPose pose;
+        // The pose's bands (PoseCharacters): false until posed after its skeleton was set (then posed whatever its band);
+        // each evaluation a new version, and the version each snapshot slot's palette buffer holds (written again only
+        // when older).
+        bool posed = false;
+        std::uint32_t poseVersion = 0;
+        std::array<std::uint32_t, SnapshotQueue::kSlots> written{};
     };
     static constexpr std::uint32_t kNoType = 0xFFFFFFFFu;
     std::uint32_t StageModel(const StageLook& look);
@@ -520,6 +529,17 @@ private:
     std::uint32_t objectPalettes_ = 0;  // the moving map objects' first matrix (after the characters')
     std::vector<rhi::BufferHandle> palettes_; // one per snapshot slot, CPU-visible
     std::size_t spawned_ = 0;
+    // The poses' bands (ours; the performance plan's P4): a character near the camera and on the screen posed every frame,
+    // farther ones at most 60, 30 or 15 times a second (each band twice the last's distance, its first edge by the Video
+    // page's detail distance), one off the screen as the farthest unless near (its shadow); the player and the selection
+    // every frame (SetAlwaysPosed). Their skipped frames keep the last pose. --pose-bands false: all every frame.
+    bool poseBands_ = true;
+    double poseRate_ = 0.0; // the frames a second, smoothed
+    std::array<std::size_t, 2> alwaysPosed_{kNoSlot, kNoSlot};
+    std::uint64_t poseFrame_ = 0;
+    // For the end of a run: the poses' time (the game thread's wait for the workers) and how many were posed or kept.
+    double poseMs_ = 0.0;
+    std::uint64_t poseFrames_ = 0, posedCount_ = 0, keptCount_ = 0, copiedCount_ = 0;
     // The size a character is drawn at (a stage character's or a dressed walker's height).
     static float ScaleOf(const Character& c) { return c.stage || c.dressed ? c.look.height * c.look.grow : 1.0f; }
     // The body's volume (StageLook::volume): its bones thicker or thinner across their length, on the character's pose.

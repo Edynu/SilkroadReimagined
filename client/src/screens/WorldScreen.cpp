@@ -9,6 +9,8 @@
 #include <imgui.h>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <format>
 #include <span>
 #include <cctype>
@@ -93,6 +95,7 @@ void WorldScreen::Enter(ScreenContext& context) {
         dungeon_ = std::make_unique<DungeonScene>();
     }
     streaming_.radius = std::clamp(context.config.GetInt("world-radius", 2), 0, 7);
+    poseBands_ = context.config.GetBool("pose-bands", true);
     streaming_.keep = streaming_.radius + 1;
     const std::string flight = context.config.GetString("flight-to", "");
     int fx = 0, fy = 0;
@@ -294,6 +297,16 @@ void WorldScreen::Exit(ScreenContext& context, FrameSnapshot& snapshot) {
             std::size_t onObjects = 0;
             for (const Character& c : characters_) onObjects += c.spawned && c.nav.instance >= 0 ? 1 : 0;
             core::LogInfo("world: {} characters walking, {} of them on objects", spawned_, onObjects);
+        }
+        if (const WorldStreamer::CameraStats cs = streamer_.GetCameraStats(); cs.calls > 0) {
+            core::LogInfo("world: the camera's collision {:.4f} ms a test over {} objects ({} tests)", cs.ms / double(cs.calls), cs.objects, cs.calls);
+        }
+        if (poseFrames_ > 0) {
+            const double frames = double(poseFrames_);
+            core::LogInfo("world: poses {:.3f} ms a frame (the game thread's wait for them); {:.0f} posed and {:.0f} kept a frame, {:.0f} "
+                          "palettes written; bands {}",
+                          poseMs_ / frames, double(posedCount_) / frames, double(keptCount_) / frames, double(copiedCount_) / frames,
+                          poseBands_ ? "on" : "off");
         }
     }
     for (const Character& c : characters_) {
@@ -558,6 +571,7 @@ void WorldScreen::SetStage(std::size_t slot, const StageLook& look, float x, flo
 }
 
 void WorldScreen::ApplyVolume(Character& c, const assets::SkeletonData& skeleton) {
+    c.posed = false; // its bones change: posed at the next frame, whatever its band
     std::vector<float> radial(skeleton.bones.size(), 1.0f);
     for (const auto& [bone, factor] : c.look.volume) {
         const int b = skeleton.Find(bone);
@@ -1427,6 +1441,7 @@ void WorldScreen::UpdateCharacters(ScreenContext& context, FrameSnapshot& snapsh
         if (!m.ready || !m.info->skeleton) continue;
         if (c.stage) {
             c.pose.Init(*m.info->skeleton);
+            c.posed = false;
             // Its model's clip the cycle from now (a one-shot look, gold's coin shower, from its first frame).
             c.mixing = true;
             c.frozenMs = 0;
@@ -1464,6 +1479,7 @@ void WorldScreen::UpdateCharacters(ScreenContext& context, FrameSnapshot& snapsh
         c.z = corner.y + c.nav.z;
         if (c.pinned) core::LogInfo("world: a pinned walker stands at {:.0f},{:.0f},{:.0f} (--camera)", c.x, c.y, c.z);
         c.pose.Init(*m.info->skeleton);
+        c.posed = false;
         if (m.clip) c.pose.SetAnimation(m.clip.get());
         if (c.dressed) {
             // As a stage character: the mixer, its model's clip the cycle; and the body's volume.
@@ -1667,11 +1683,46 @@ void WorldScreen::UpdateCharacters(ScreenContext& context, FrameSnapshot& snapsh
     if (memory == nullptr) return;
     const float blendMs = static_cast<float>(context.dt * 1000.0);
     static const bool mixFrameLog = context.config.GetBool("mix-frame-log", false); // each frame's layers of the first character
+    // The bands (poseBands_): the first edge by the Video page's detail distance (as the objects' levels of detail), each
+    // band twice the last's distance and posed at most 60, 30 and 15 times a second (every frame below that rate: at 60
+    // frames a second the second band every frame, at 200 every 3rd); the screen a cone round the camera's view as wide as
+    // a 2.4 : 1 screen's corners, a character a sphere of 40 round its middle.
+    static constexpr float kBandScale[4] = {0.6f, 1.0f, 1.6f, 2.4f};
+    static constexpr float kFirstBand = 250.0f, kRadius = 40.0f, kMiddle = 15.0f;
+    static constexpr double kBandRate[4] = {0.0, 60.0, 30.0, 15.0};
+    const int detail = context.options != nullptr ? std::clamp(context.options->video.detailDistance, 0, 3) : 1;
+    const float nearBand = kFirstBand * kBandScale[detail];
+    if (context.dt > 0.0) poseRate_ = poseRate_ <= 0.0 ? 1.0 / context.dt : poseRate_ * 0.95 + 0.05 / context.dt; // frames a second, smoothed
+    std::array<std::uint64_t, 4> every{1, 1, 1, 1};
+    for (std::size_t b = 1; b < every.size(); ++b) every[b] = std::max<std::uint64_t>(1, std::uint64_t(poseRate_ / kBandRate[b]));
+    const glm::vec3 eye(camera_.targetX, camera_.targetY, camera_.targetZ);
+    const glm::vec3 look(std::cos(camera_.pitch) * std::sin(camera_.yaw), std::sin(camera_.pitch), std::cos(camera_.pitch) * std::cos(camera_.yaw));
+    const float cone = std::atan(std::tan(camera_.fovY * 0.5f) * std::sqrt(1.0f + 2.4f * 2.4f));
+    const std::uint64_t poseFrame = ++poseFrame_;
+    const unsigned slot = context.slot;
+    std::atomic<std::uint64_t> posed{0}, kept{0}, copied{0};
+    const auto poseStart = std::chrono::steady_clock::now();
     context.jobs.ParallelFor(characters_.size(), 16, [&](std::size_t begin, std::size_t end) {
         SR_ZONE("world: pose");
+        std::uint64_t posedHere = 0, keptHere = 0, copiedHere = 0;
         for (std::size_t i = begin; i < end; ++i) {
             Character& c = characters_[i];
             if (!c.spawned) continue;
+            // Its band this frame: posed when its turn comes (staggered by its slot), else the last pose kept.
+            bool pose = !poseBands_ || !c.posed || i == alwaysPosed_[0] || i == alwaysPosed_[1];
+            if (!pose) {
+                const glm::vec3 to = glm::vec3(c.x, c.y + kMiddle, c.z) - eye;
+                const float d = glm::length(to);
+                unsigned band = d < nearBand ? 0u : d < 2.0f * nearBand ? 1u : d < 4.0f * nearBand ? 2u : 3u;
+                const bool inView =
+                    d <= kRadius || std::acos(std::clamp(glm::dot(to, look) / d, -1.0f, 1.0f)) <= cone + std::asin(std::min(1.0f, kRadius / d));
+                if (c.opacity <= 0.0f) {
+                    band = 3u; // not drawn
+                } else if (!inView) {
+                    band = d < nearBand ? 1u : 3u; // its shadow alone may show
+                }
+                pose = (poseFrame + i) % every[band] == 0;
+            }
             // A held pose stays where it is: its clips' time does not move.
             if (c.look.held) {
                 c.phase -= static_cast<float>(context.dt);
@@ -1684,17 +1735,37 @@ void WorldScreen::UpdateCharacters(ScreenContext& context, FrameSnapshot& snapsh
                 const int bone = m.spineBone;
                 c.pose.SetBoneTurn(angle > 1e-4f ? bone : -1, angle > 1e-4f ? glm::angleAxis(angle, c.look.spine / angle) : glm::quat(1, 0, 0, 0));
             }
-            if (c.mixing) {
-                if (mixFrameLog && &c == &characters_.front()) core::LogInfo("mixf: {:.3f} {}", time, c.pose.MixSummary(time * 1000.0 - c.frozenMs));
-                c.pose.EvaluateMix(time * 1000.0 - c.frozenMs, !c.look.once);
+            if (pose) {
+                if (c.mixing) {
+                    if (mixFrameLog && &c == &characters_.front()) core::LogInfo("mixf: {:.3f} {}", time, c.pose.MixSummary(time * 1000.0 - c.frozenMs));
+                    c.pose.EvaluateMix(time * 1000.0 - c.frozenMs, !c.look.once);
+                } else {
+                    c.pose.Evaluate(static_cast<float>((time + c.phase) * 1000.0), !c.look.once);
+                }
+                c.posed = true;
+                ++c.poseVersion;
+                ++posedHere;
             } else {
-                c.pose.Evaluate(static_cast<float>((time + c.phase) * 1000.0), !c.look.once);
+                ++keptHere;
             }
-            const std::vector<glm::mat4>& palette = c.pose.Palette();
-            const std::size_t bones = std::min<std::size_t>(palette.size(), kMaxBones);
-            std::memcpy(memory + std::size_t{c.paletteOffset} * sizeof(glm::mat4), palette.data(), bones * sizeof(glm::mat4));
+            // This slot's buffer: written unless it holds this pose already (a kept pose written in an earlier frame).
+            if (slot >= c.written.size() || c.written[slot] != c.poseVersion) {
+                const std::vector<glm::mat4>& palette = c.pose.Palette();
+                const std::size_t bones = std::min<std::size_t>(palette.size(), kMaxBones);
+                std::memcpy(memory + std::size_t{c.paletteOffset} * sizeof(glm::mat4), palette.data(), bones * sizeof(glm::mat4));
+                if (slot < c.written.size()) c.written[slot] = c.poseVersion;
+                ++copiedHere;
+            }
         }
+        posed += posedHere;
+        kept += keptHere;
+        copied += copiedHere;
     });
+    poseMs_ += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - poseStart).count();
+    ++poseFrames_;
+    posedCount_ += posed.load();
+    keptCount_ += kept.load();
+    copiedCount_ += copied.load();
     snapshot.scene.worldPalettes = palettes_[context.slot];
 }
 
@@ -1992,6 +2063,7 @@ void WorldScreen::Update(ScreenContext& context, FrameSnapshot& snapshot) {
     } else {
         streamer_.Update(context.assets, position, velocity, snapshot.worldCommands);
         streamer_.StartEffects(context.assets, AttachedLight(context)); // the map objects' own: the portal glows, lamps, the tomb's door
+        streamer_.ResolveCameras(context.assets);                        // what the follow camera collides with
         streamer_.StartAnimations(context.assets, snapshot.worldCommands); // the moving ones (a hawk)
     }
     if (!cameraPlaced_ && !dungeon_) {

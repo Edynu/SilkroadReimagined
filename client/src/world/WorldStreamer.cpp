@@ -1,6 +1,7 @@
 #include "world/WorldStreamer.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 
@@ -169,6 +170,7 @@ void WorldStreamer::Place(gfx::AssetStore& assets, Region& region, std::vector<W
         cmd.world = {c, 0, -s, x, 0, 1, 0, p.position[1], s, 0, c, z};
         commands.push_back(cmd);
         placed_.emplace(key, Placed{cmd.handle, p.objectId, 1, cmd.model, cmd.world, {}});
+        camerasPending_.push_back(key);
         if (effects_ != nullptr) effectsPending_.push_back(key);
         if (animating_) animationsPending_.push_back(key);
         region.keys.push_back(key);
@@ -186,6 +188,14 @@ void WorldStreamer::Unplace(gfx::AssetStore& assets, Region& region, std::vector
         commands.push_back(c);
         FreeHandle(placed->second.handle);
         if (effects_ != nullptr) StopAttachedEffects(*effects_, placed->second.effects);
+        if (const std::int32_t at = placed->second.camera; at >= 0) {
+            // Out of the list: the last one moved into its place.
+            if (static_cast<std::size_t>(at) + 1 != cameras_.size()) {
+                cameras_[static_cast<std::size_t>(at)] = std::move(cameras_.back());
+                if (const auto moved = placed_.find(cameras_[static_cast<std::size_t>(at)].key); moved != placed_.end()) moved->second.camera = at;
+            }
+            cameras_.pop_back();
+        }
         StopAnimation(assets, key);
         if (const auto it = models_.find(placed->second.object); it != models_.end() && --it->second.uses == 0) {
             assets.Release(it->second.model);
@@ -310,6 +320,8 @@ void WorldStreamer::Stop(gfx::AssetStore& assets, std::vector<WorldCommand>& com
     regions_.clear();
     placed_.clear();
     effectsPending_.clear();
+    camerasPending_.clear();
+    cameras_.clear();
     animationsPending_.clear();
     for (Animated& a : animated_) {
         assets.Release(a.clip);
@@ -403,14 +415,33 @@ glm::vec2 WorldStreamer::RegionCorner(std::uint16_t region) const {
             static_cast<float>((region >> 8) - originY_) * assets::kRegionSize};
 }
 
-bool WorldStreamer::CameraHit(const gfx::AssetStore& assets, const glm::vec3& from, const glm::vec3& to, float& t) const {
+void WorldStreamer::ResolveCameras(const gfx::AssetStore& assets) {
+    if (camerasPending_.empty()) return;
+    std::erase_if(camerasPending_, [&](std::uint32_t key) {
+        const auto placed = placed_.find(key);
+        if (placed == placed_.end()) return true; // gone again
+        const gfx::AssetState state = assets.State(placed->second.model);
+        if (state == gfx::AssetState::Failed) return true;
+        if (state != gfx::AssetState::Resident) return false;
+        const std::shared_ptr<const gfx::ModelInfo> info = assets.Model(placed->second.model);
+        CameraObject object;
+        if (info && MakeCameraObject(info->camera, placed->second.world, object)) {
+            object.key = key;
+            placed->second.camera = static_cast<std::int32_t>(cameras_.size());
+            cameras_.push_back(std::move(object));
+        }
+        return true;
+    });
+}
+
+bool WorldStreamer::CameraHit(const gfx::AssetStore&, const glm::vec3& from, const glm::vec3& to, float& t) const {
+    const auto start = std::chrono::steady_clock::now();
     float best = 1.0f;
     bool found = false;
-    for (const auto& [key, p] : placed_) {
-        const std::shared_ptr<const gfx::ModelInfo> model = assets.Model(p.model);
-        if (model && model->camera && CameraHitModel(*model->camera, p.world, from, to, best)) found = true;
-    }
+    for (const CameraObject& o : cameras_) found = CameraHitObject(o, from, to, best) || found;
     if (found) t = best;
+    ++cameraCalls_;
+    cameraMs_ += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
     return found;
 }
 

@@ -15,6 +15,7 @@
 
 #include <imgui.h>
 
+#include "audio/GameAudio.h"
 #include "sr/assets/Dress.h"
 #include "sr/assets/GameData.h"
 #include "sr/assets/ItemGlow.h"
@@ -370,6 +371,26 @@ struct WorldScreen::Crowd {
     std::uint32_t takes = 1;
     Rng rng{12345u};
     std::size_t casts = 0, landed = 0;
+    // Its sounds (--crowd-sounds, on by default), as the game screen's (play/PlayEffects.cpp): each skill's swing, its
+    // clips' own sounds at their moments (unless the clip was cut short), its stages' sounds, its second swing when its
+    // clips name none; a hit's sound 100 ms after it and the struck one's moan; the listener at the camera, the area's
+    // music and ambience.
+    bool sounds = true;
+    struct ClipCue {
+        std::size_t walker = 0;
+        std::uint32_t take = 0; // the step whose clip names it
+        std::string handle, skill, hand, codename, wave;
+        double at = 0;
+    };
+    std::vector<ClipCue> clipCues;
+    struct Later {
+        std::size_t walker = 0, target = 0;
+        std::string skill;
+        bool critical = false;
+        double at = 0;
+    };
+    std::vector<Later> secondSwings, hitSounds;
+    double placeAt = -1.0; // the area's music and ambience looked up again from then
 };
 
 void WorldScreen::StartCrowd(ScreenContext& context, std::size_t shown) {
@@ -384,6 +405,7 @@ void WorldScreen::StartCrowd(ScreenContext& context, std::size_t shown) {
         if (!code.empty()) k->chosenItems.push_back(code);
     }
     k->chosenSkill = context.config.GetString("walker-skill", "");
+    k->sounds = context.config.GetBool("crowd-sounds", true);
     // The list's monsters stay (as characterdata rows); its player models give way to the game's
     // figures. The list's models go back; the walkers wait for their looks.
     for (CharacterModel& m : characterModels_) {
@@ -494,6 +516,23 @@ void WorldScreen::UpdateCrowd(ScreenContext& context) {
     if (hid) ReleaseUnused(context);
     k.effects.Fly(*this, now);
 
+    // The sounds' ear and place (the fly camera's eye, looking along its view).
+    GameAudio* audio = k.sounds ? context.audio : nullptr;
+    if (audio != nullptr) {
+        const glm::vec3 eye(camera_.targetX, camera_.targetY, camera_.targetZ);
+        const glm::vec3 dir(std::cos(camera_.pitch) * std::sin(camera_.yaw), std::sin(camera_.pitch), std::cos(camera_.pitch) * std::cos(camera_.yaw));
+        audio->SetListener(eye, dir, glm::vec3(0.0f, 1.0f, 0.0f));
+        if (now >= k.placeAt) {
+            k.placeAt = now + 1.0;
+            const int rx = originX_ + int(std::floor(eye.x / assets::kRegionSize)), rz = originY_ + int(std::floor(eye.z / assets::kRegionSize));
+            if (!dungeon_ && rx >= 0 && rx < 256 && rz >= 0 && rz < 128) {
+                const float t = clock_.TimeOfDay();
+                audio->SetPlace(assets::RegionId(rx, rz), eye.x - float(rx - originX_) * assets::kRegionSize, eye.z - float(rz - originY_) * assets::kRegionSize,
+                                t < 0.25f || t > 0.75f);
+            }
+        }
+    }
+
     // One walker's skill: its clips in order (as the game screen's), its stages, a hit on the
     // nearest walker within reach.
     const auto cast = [&](std::size_t i) {
@@ -539,6 +578,36 @@ void WorldScreen::UpdateCrowd(ScreenContext& context) {
         w.nextSkill += times.end;
         ++k.casts;
         const std::vector<double> events = StageEvents(i, set, state);
+        if (audio != nullptr) {
+            // The sounds' key: a copy of another skill without sounds of its own sounds as that one.
+            std::string key = named ? skill->baseName : skill->codename;
+            if (skill->original != 0 && !audio->HasSkillSounds(key)) {
+                if (const assets::SkillRow* original = t.skills.Find(skill->original)) {
+                    key = !original->baseName.empty() && original->baseName != "xxx" ? original->baseName : original->codename;
+                }
+            }
+            // A player's sounds by what is in hand (the set's first word), a monster's by its codename.
+            std::string hand;
+            if (w.plan.player) {
+                hand = set.substr(0, set.find('_'));
+                for (char& ch : hand) ch = char(ch >= 'a' && ch <= 'z' ? ch - 'a' + 'A' : ch);
+                if (hand.empty() || hand == "DEFAULT") hand = "PUNCH";
+            }
+            const std::size_t first = k.clipCues.size();
+            const auto queue = [&](std::uint32_t clipState, std::uint32_t take, double start) {
+                for (const assets::ResourceData::SoundEvent& e : StageSounds(i, set, clipState)) {
+                    k.clipCues.push_back({i, take, e.handle, key, hand, w.plan.codename, e.wave, start + double(e.ms) / 1000.0});
+                }
+            };
+            if (readyClip) queue(w.steps.front().state, w.steps.front().take, now + StageEffects::kClipHold);
+            queue(w.steps.back().state, w.steps.back().take, now + times.shot + StageEffects::kClipHold);
+            const bool clipSounds = k.clipCues.size() > first;
+            audio->Swing(std::uint32_t(i + 1), key, glm::vec3(c.x, c.y + 10.0f, c.z), clipSounds);
+            if (!clipSounds) {
+                const double second = events.size() >= 2 ? events.back() : !events.empty() ? events.front() : 0.3 * (times.end - times.shot);
+                k.secondSwings.push_back({i, 0, key, false, now + times.shot + second});
+            }
+        }
         if (const auto* stages = StageEffects::StagesOf(t.skillAnimations, *skill)) {
             StageEffects::Cast cast;
             cast.shotEvents = events;
@@ -591,16 +660,63 @@ void WorldScreen::UpdateCrowd(ScreenContext& context) {
         Crowd::Walker& w = k.walkers[hit.target];
         const assets::CharacterEffectInfo* info = w.plan.codename.empty() ? nullptr : t.skillAnimations.Character(w.plan.codename);
         const StageEffects::Stage::Anchor at = StageEffects::HitAnchor(info);
+        bool critical = false;
         if (const assets::SkillRow* s = t.skills.Find(hit.skill)) {
             const bool named = !s->baseName.empty() && s->baseName != "xxx";
             if (const assets::SkillAnimation* anim = t.skillAnimations.Find(named ? s->baseName : s->codename)) {
-                const bool critical = k.rng.Chance(0.15f) && !anim->criticalEffect.empty();
+                critical = k.rng.Chance(0.15f) && !anim->criticalEffect.empty();
                 k.effects.Play(*this, hit.target, critical ? anim->criticalEffect : anim->damageEffect, at, gfx::EffectSystem::Kind::Hit);
             }
+        }
+        if (audio != nullptr) {
+            // Its sound 100 ms after it (the game's P12), the struck one's moan now.
+            k.hitSounds.push_back({hit.attacker, hit.target, std::string(), critical, now + 0.1});
+            const Character& struck = characters_[hit.target];
+            if (!w.plan.codename.empty()) audio->Moan(w.plan.codename, critical, glm::vec3(struck.x, struck.y + 10.0f, struck.z));
         }
         if (info != nullptr) k.effects.Play(*this, hit.target, info->blood, at, gfx::EffectSystem::Kind::Hit);
         if (w.steps.empty()) w.steps.push_back({kDamage, now + 0.5, ++k.takes});
         ++k.landed;
+    }
+
+    // The sounds due now.
+    if (audio != nullptr) {
+        const auto middle = [&](std::size_t i) {
+            const Character& c = characters_[i];
+            return glm::vec3(c.x, c.y + 10.0f, c.z);
+        };
+        const auto shown = [&](std::size_t i) { return i < characters_.size() && characters_[i].spawned && characters_[i].dressed; };
+        for (const StageEffects::SoundCue& cue : k.effects.TakeSounds(now)) {
+            glm::vec3 p = cue.point;
+            if (cue.slot != StageEffects::kNone) {
+                glm::mat4 m(1.0f);
+                if (!StageBone(cue.slot, {}, m)) continue;
+                p = glm::vec3(m[3]) + glm::vec3(0.0f, 10.0f, 0.0f);
+            }
+            if (cue.path.starts_with('@')) audio->PlayUiAt(std::string_view(cue.path).substr(1), p);
+            else audio->PlayEffect(cue.path, p);
+        }
+        std::erase_if(k.clipCues, [&](const Crowd::ClipCue& cue) {
+            if (cue.at > now) return false;
+            // Unless its clip was cut short (the step gone before its moment).
+            const auto& steps = cue.walker < k.walkers.size() ? k.walkers[cue.walker].steps : std::vector<Crowd::Step>{};
+            const bool playing = shown(cue.walker) && std::any_of(steps.begin(), steps.end(), [&](const Crowd::Step& s) { return s.take == cue.take; });
+            if (playing) audio->ClipSound(cue.handle, cue.skill, cue.hand, cue.codename, cue.wave, middle(cue.walker));
+            return true;
+        });
+        std::erase_if(k.secondSwings, [&](const Crowd::Later& l) {
+            if (l.at > now) return false;
+            if (shown(l.walker)) audio->SecondSwing(l.skill, middle(l.walker));
+            return true;
+        });
+        std::erase_if(k.hitSounds, [&](const Crowd::Later& l) {
+            if (l.at > now) return false;
+            if (shown(l.target)) {
+                const bool player = l.walker < k.walkers.size() && k.walkers[l.walker].plan.player;
+                audio->Hit(std::uint32_t(l.walker + 1), l.critical, middle(l.target), player);
+            }
+            return true;
+        });
     }
 }
 

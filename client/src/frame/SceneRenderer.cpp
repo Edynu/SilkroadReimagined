@@ -570,6 +570,8 @@ gfx::RenderGraph::Resource SceneRenderer::AddPasses(gfx::RenderGraph& graph, con
             reflectionDepth_ = device_->CreateTexture(desc);
         }
         ReflectionViewProj(cameraView, cameraProj, cameraSkyProj, waterLevel, eye_.y < waterLevel, reflectViewProj_, reflectSkyViewProj_);
+        // Its own terrain blocks: the mirrored frustum (above the water) from the camera's regions.
+        terrainPass_.PrepareView(gfx::TerrainPass::kReflection, reflectViewProj_, eye_, lodDistances);
         reflectionPass_.SetWaterBlended(false);
         reflectionLists_ = reflectionPass_.AddCulling(graph, worldInstances, meshes, world_, assets_->Meshes(), reflectViewProj_, worldSkins, skins,
                                                       waterLevel);
@@ -614,6 +616,10 @@ gfx::RenderGraph::Resource SceneRenderer::AddPasses(gfx::RenderGraph& graph, con
             glm::mat4 skyProjection = glm::perspective(glm::radians(90.0f), 1.0f, 10.0f, 5000000.0f);
             skyProjection[1][1] *= -1.0f;
             metalProbeSkyViewProj_ = skyProjection * glm::mat4(glm::mat3(look));
+            // The face's own terrain blocks (the camera's leave out what is behind or beside the view), coarser: the
+            // face is small and blurred.
+            terrainPass_.PrepareView(gfx::TerrainPass::kProbe, metalProbeViewProj_, centre,
+                                     {lodDistances[0] * 0.5f, lodDistances[1] * 0.5f, lodDistances[2] * 0.5f});
             metalProbePass_.SetWaterBlended(false);
             // The world alone (1): no character in its faces, none skinned for it; all (2): the characters too.
             const bool characters = video_.metalProbe >= 2;
@@ -1490,7 +1496,7 @@ void SceneRenderer::DrawReflection(rhi::CommandList& cmd, const SceneView& view)
         skyPass_.Draw(cmd, reflectSkyViewProj_, view.sky, textures, view.seconds, 512, 512);
     }
     if (frame != 0) {
-        terrainPass_.Draw(cmd, reflectViewProj_, assets_->Geometry(), frame);
+        terrainPass_.Draw(cmd, reflectViewProj_, assets_->Geometry(), frame, false, gfx::TerrainPass::kReflection);
         reflectionPass_.Draw(cmd, reflectViewProj_, assets_->Geometry(), world_, assets_->Meshes(), frame, gfx::WorldPass::Phase::BeforeWater);
         reflectionPass_.Draw(cmd, reflectViewProj_, assets_->Geometry(), world_, assets_->Meshes(), frame, gfx::WorldPass::Phase::AfterWater);
     }
@@ -1522,7 +1528,7 @@ void SceneRenderer::DrawMetalProbe(rhi::CommandList& cmd, const SceneView& view)
         skyPass_.Draw(cmd, metalProbeSkyViewProj_, view.sky, textures, view.seconds, kMetalFace, kMetalFace);
     }
     if (frame != 0) {
-        terrainPass_.Draw(cmd, metalProbeViewProj_, assets_->Geometry(), frame);
+        terrainPass_.Draw(cmd, metalProbeViewProj_, assets_->Geometry(), frame, false, gfx::TerrainPass::kProbe);
         metalProbePass_.Draw(cmd, metalProbeViewProj_, assets_->Geometry(), world_, assets_->Meshes(), frame, gfx::WorldPass::Phase::BeforeWater);
         metalProbePass_.Draw(cmd, metalProbeViewProj_, assets_->Geometry(), world_, assets_->Meshes(), frame, gfx::WorldPass::Phase::AfterWater);
     }

@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <memory>
 
 #include <glm/glm.hpp>
 
@@ -34,6 +35,42 @@ inline bool CameraHitModel(const assets::CameraMesh& mesh, const std::array<floa
     const glm::vec3 a(inverse * glm::vec4(from, 1.0f)), e(inverse * glm::vec4(to, 1.0f));
     const float pa[3] = {a.x, a.y, a.z}, pe[3] = {e.x, e.y, e.z};
     return mesh.Segment(pa, pe, best);
+}
+
+// A placed model's camera mesh made ready once (its model in): the sphere round its box in scene space and the way back
+// into its own space, so a frame's test asks nothing of the asset store and builds no matrix.
+struct CameraObject {
+    glm::vec3 centre{0.0f};
+    float radius = 0.0f;
+    glm::mat4 inverse{1.0f};
+    std::shared_ptr<const assets::CameraMesh> mesh;
+    std::uint32_t key = 0; // the owner's (WorldStreamer's placed key)
+};
+
+inline bool MakeCameraObject(std::shared_ptr<const assets::CameraMesh> mesh, const std::array<float, 12>& world, CameraObject& out) {
+    if (!mesh || mesh->Empty()) return false;
+    const glm::mat4 m(glm::vec4(world[0], world[4], world[8], 0.0f), glm::vec4(world[1], world[5], world[9], 0.0f),
+                      glm::vec4(world[2], world[6], world[10], 0.0f), glm::vec4(world[3], world[7], world[11], 1.0f));
+    const assets::Bounds& b = mesh->box;
+    const glm::vec3 lo(b.min[0], b.min[1], b.min[2]), hi(b.max[0], b.max[1], b.max[2]);
+    out.centre = glm::vec3(m * glm::vec4((lo + hi) * 0.5f, 1.0f));
+    const float scale = std::max({glm::length(glm::vec3(m[0])), glm::length(glm::vec3(m[1])), glm::length(glm::vec3(m[2]))});
+    out.radius = glm::length(hi - lo) * 0.5f * scale;
+    out.inverse = glm::inverse(m);
+    out.mesh = std::move(mesh);
+    return true;
+}
+
+// As CameraHitModel, for a prepared one.
+inline bool CameraHitObject(const CameraObject& o, const glm::vec3& from, const glm::vec3& to, float& best) {
+    const glm::vec3 d = to - from;
+    const float dd = glm::dot(d, d);
+    const float along = dd > 1e-12f ? std::clamp(glm::dot(o.centre - from, d) / dd, 0.0f, 1.0f) : 0.0f;
+    const glm::vec3 off = o.centre - (from + d * along);
+    if (glm::dot(off, off) > o.radius * o.radius) return false;
+    const glm::vec3 a(o.inverse * glm::vec4(from, 1.0f)), e(o.inverse * glm::vec4(to, 1.0f));
+    const float pa[3] = {a.x, a.y, a.z}, pe[3] = {e.x, e.y, e.z};
+    return o.mesh->Segment(pa, pe, best);
 }
 
 } // namespace sr::client

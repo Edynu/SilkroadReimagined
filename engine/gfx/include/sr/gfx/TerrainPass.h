@@ -51,10 +51,15 @@ public:
     void Prepare(std::span<const Region> regions, const glm::mat4& viewProj, const glm::vec3& eye,
                  const std::array<float, 3>& lodDistances = {});
     float WaterLevel() const { return waterLevel_; }
+    // The views drawing terrain: the camera's (Prepare), the water's reflection and the metal probe's face this frame,
+    // each its own blocks (in its frustum, its detail by distance from its eye) from Prepare's regions; PrepareView
+    // after Prepare, every frame the view draws (else it draws none).
+    enum View : std::uint32_t { kCamera = 0, kReflection = 1, kProbe = 2, kViews = 3 };
+    void PrepareView(View view, const glm::mat4& viewProj, const glm::vec3& eye, const std::array<float, 3>& lodDistances = {});
     // Inside the graphics pass that reads the geometry pool; `frame` the FrameConstants' address. `afterPrepass`: DrawDepth
     // drew these blocks' depth this frame, so the draw tests for equal depth and writes none.
     void Draw(rhi::CommandList& cmd, const glm::mat4& viewProj, const GeometryPool& pool, std::uint64_t frame,
-              bool afterPrepass = false) const;
+              bool afterPrepass = false, View view = kCamera) const;
     // The depth pre-pass (the scene's view): the blocks' depth alone, in a depth-only pass.
     void DrawDepth(rhi::CommandList& cmd, const glm::mat4& viewProj, const GeometryPool& pool, std::uint64_t frame) const;
 
@@ -79,12 +84,15 @@ public:
                    std::uint32_t water, std::uint32_t ice, bool modern = false, const WaterReflection* reflection = nullptr,
                    int detail = 1) const; // detail: the Video page's Water Detail (0 low, 1 medium, 2 high)
 
-    std::uint32_t VisibleBlocks() const { return static_cast<std::uint32_t>(blocks_.size()); }
+    std::uint32_t VisibleBlocks(View view = kCamera) const { return static_cast<std::uint32_t>(views_[view].blocks.size()); }
     std::uint32_t VisibleWater() const { return static_cast<std::uint32_t>(water_.size()); }
 
 private:
+    struct ViewBlocks;
     void Record(rhi::CommandList& cmd, rhi::PipelineHandle pipeline, const glm::mat4& viewProj, const GeometryPool& pool,
-                std::uint64_t frame) const;
+                std::uint64_t frame, const ViewBlocks& view) const;
+    // A view's blocks inside its frustum, finest first; the camera's also gathers the water and its level.
+    void Select(ViewBlocks& view, const glm::mat4& viewProj, const glm::vec3& eye, const std::array<float, 3>& lodDistances, bool camera);
 
     struct Block {
         std::uint64_t region = 0; // offset of the region's range in the pool
@@ -94,7 +102,12 @@ private:
         std::uint32_t neighbours = 0; // the detail shifts of its west, east, south, north neighbours
     };
     static_assert(sizeof(Block) == 32);
-    std::array<std::uint32_t, 4> lodCounts_{}; // blocks_ sorted by detail: how many of each
+    struct ViewBlocks {
+        std::vector<Block> blocks;               // sorted by detail, finest first
+        std::array<std::uint32_t, 4> lodCounts{}; // how many of each
+    };
+    std::array<ViewBlocks, kViews> views_;
+    std::vector<Region> regions_;              // Prepare's, for PrepareView
     std::vector<std::uint8_t> lodShifts_;      // each block's detail, while preparing
     std::vector<std::uint32_t> lodOrder_;
     std::vector<Block> lodSorted_;
@@ -115,7 +128,6 @@ private:
     rhi::PipelineHandle iceModern_;   // and its ice
     std::size_t iceFirst_ = 0;        // water_'s first ice block
     std::uint32_t maxBlocks_ = 0;
-    std::vector<Block> blocks_;      // this frame's visible blocks (capacity reserved at Init)
     std::vector<WaterBlock> water_;  // and those with water
     float waterLevel_ = -1e38f;
     // Regions by position for the shadows: (x + 16) + (z + 16) * 32 in regions from the world

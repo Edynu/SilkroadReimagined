@@ -5307,6 +5307,13 @@ void PlayScreen::Update(ScreenContext& context, FrameSnapshot& snapshot) {
     Listen(context);
     CharacterView(context);
     if (shown_) GroundDecals(context); // the walkers placed: the ring follows the selection's drawn place
+    {
+        // The player's own figure and the selection posed every frame, whatever their distance (the world's pose bands).
+        const auto slotOr = [](std::size_t s) { return s == StageEffects::kNone ? WorldScreen::kNoSlot : s; };
+        const std::size_t self = slotOr(SlotOf(view_.Self()));
+        const std::size_t selected = player_.target.Selected() ? slotOr(SlotOf(player_.target.entity)) : WorldScreen::kNoSlot;
+        world_->SetAlwaysPosed(self, selected);
+    }
     world_->Update(context, snapshot);
     CharacterViewCamera(context, snapshot);
     UpdatePortraits(context, snapshot);
