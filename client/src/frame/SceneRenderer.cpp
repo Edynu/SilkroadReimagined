@@ -122,6 +122,7 @@ bool SceneRenderer::Init(rhi::Device& device, gfx::AssetStore& assets, std::uint
     gfx::WorldPass::Limits worldLimits;
     worldLimits.maxDraws = 1u << 16;
     worldLimits.name = "scene";
+    worldLimits.prepass = true;
     if (!worldPass_.Init(device, kSceneColor, rhi::Format::D32Float, worldLimits, error)) return false;
     if (!overlay_.Init(device, kOverlayInstances, error)) return false;
     gfx::SkinArena::Limits overlaySkin;
@@ -1141,10 +1142,26 @@ void SceneRenderer::Draw(rhi::CommandList& cmd, const SceneView& view, const Orb
     // The frame's constants, read by the world passes.
     const std::uint64_t frame = FrameConstants(view, true);
 
+    // The depth pre-pass: the terrain's and the solid and cut-out parts' depth alone (cheap: no shading), so that the
+    // scene's draws after it shade each pixel once, by its nearest surface (in a crowd a pixel was shaded three times and
+    // more, the soft shadows' taps each time). The translucent parts and the water draw as before, tested against it.
+    const bool prepass = depthPrepass_ && frame != 0;
+    if (prepass) {
+        rhi::RenderPassDesc depthPass;
+        depthPass.depth = depth_;
+        depthPass.clearDepth = gfx::kFarDepth; // reversed (sr/gfx/Depth.h)
+        cmd.BeginRenderPass(depthPass);
+        terrainPass_.DrawDepth(cmd, viewProj_, assets_->Geometry(), frame);
+        worldPass_.DrawPrepass(cmd, viewProj_, assets_->Geometry(), world_, assets_->Meshes(), frame, gfx::WorldPass::Phase::BeforeWater);
+        worldPass_.DrawPrepass(cmd, viewProj_, assets_->Geometry(), world_, assets_->Meshes(), frame, gfx::WorldPass::Phase::AfterWater);
+        cmd.EndPass();
+    }
+
     rhi::RenderPassDesc pass;
     pass.color = color_;
     pass.depth = depth_;
     pass.clearDepth = gfx::kFarDepth; // reversed (sr/gfx/Depth.h)
+    pass.loadDepth = prepass;
     std::memcpy(pass.clearColor, view.clearColor.data(), sizeof(pass.clearColor));
     cmd.BeginRenderPass(pass);
     if (view.sky.active) {
@@ -1158,7 +1175,7 @@ void SceneRenderer::Draw(rhi::CommandList& cmd, const SceneView& view, const Orb
         textures.moon = bindless(moonTextures_[static_cast<std::size_t>(std::clamp(view.sky.moonPhase, 0, 28))]);
         skyPass_.Draw(cmd, skyViewProj_, view.sky, textures, view.seconds, width_, height_);
     }
-    if (frame != 0) terrainPass_.Draw(cmd, viewProj_, assets_->Geometry(), frame);
+    if (frame != 0) terrainPass_.Draw(cmd, viewProj_, assets_->Geometry(), frame, prepass);
     // The original's circle shadows (its shadow detail row: 0 none; 1 the circles; 2 its projected shadows, ours the circles
     // still), unless the sun's cascaded shadows are drawn.
     if (!view.shadows.empty() && frame != 0 && shadows_.count == 0 && video_.current()[1] != 0) {
@@ -1171,8 +1188,10 @@ void SceneRenderer::Draw(rhi::CommandList& cmd, const SceneView& view, const Orb
     // the translucent parts (waterfalls), which write no depth the water could test against.
     if (frame != 0 && video_.water != 0) {
         using Parts = gfx::WorldPass::Parts;
-        worldPass_.Draw(cmd, viewProj_, assets_->Geometry(), world_, assets_->Meshes(), frame, gfx::WorldPass::Phase::BeforeWater, Parts::Solid);
-        worldPass_.Draw(cmd, viewProj_, assets_->Geometry(), world_, assets_->Meshes(), frame, gfx::WorldPass::Phase::AfterWater, Parts::Solid);
+        worldPass_.Draw(cmd, viewProj_, assets_->Geometry(), world_, assets_->Meshes(), frame, gfx::WorldPass::Phase::BeforeWater, Parts::Solid,
+                        prepass);
+        worldPass_.Draw(cmd, viewProj_, assets_->Geometry(), world_, assets_->Meshes(), frame, gfx::WorldPass::Phase::AfterWater, Parts::Solid,
+                        prepass);
         cmd.EndPass();
         modernPass_.CopyForWater(cmd, color_, depth_, waterCopy_, viewProj_);
         rhi::RenderPassDesc again;
@@ -1195,7 +1214,10 @@ void SceneRenderer::Draw(rhi::CommandList& cmd, const SceneView& view, const Orb
     } else if (frame != 0) {
         // The original's order ("Water"): what stands below the water level, the water,
         // then the rest (the entities before it, seen through it under the surface).
-        worldPass_.Draw(cmd, viewProj_, assets_->Geometry(), world_, assets_->Meshes(), frame, gfx::WorldPass::Phase::BeforeWater);
+        // With the pre-pass the parts above the water level are in the depth already: the water is left out where they
+        // stand in front of it, and hides what of them lies under its surface, as when they were drawn after it.
+        worldPass_.Draw(cmd, viewProj_, assets_->Geometry(), world_, assets_->Meshes(), frame, gfx::WorldPass::Phase::BeforeWater,
+                        gfx::WorldPass::Parts::All, prepass);
         if (terrainPass_.VisibleWater() != 0) {
             // A frame every 100 ms, as the original's (it counts wall-clock milliseconds).
             // Water Detail low: the water stands still (its first frame).
@@ -1213,7 +1235,8 @@ void SceneRenderer::Draw(rhi::CommandList& cmd, const SceneView& view, const Orb
             terrainPass_.DrawWater(cmd, viewProj_, frame, assets_->Geometry(), water ? water->bindless : 0, ice ? ice->bindless : 0,
                                    video_.water != 0, &reflection, video_.current()[5]);
         }
-        worldPass_.Draw(cmd, viewProj_, assets_->Geometry(), world_, assets_->Meshes(), frame, gfx::WorldPass::Phase::AfterWater);
+        worldPass_.Draw(cmd, viewProj_, assets_->Geometry(), world_, assets_->Meshes(), frame, gfx::WorldPass::Phase::AfterWater,
+                        gfx::WorldPass::Parts::All, prepass);
     }
     // Rain and snow (C4c), after the world; none with the weather row off.
     if (!view.weather.Empty() && video_.weather != 0) {

@@ -20,7 +20,9 @@ struct PushData {
 #include "Frame.hlsli"
 
 struct VSOutput {
-    float4 position : SV_Position;
+    // Invariant (SPIR-V decoration 18): the depth pre-pass and the scene's draws, other pipelines, compute the very same
+    // position (the scene's draws test for equal depth).
+    [[vk::ext_decorate(18)]] float4 position : SV_Position;
     float3 normal : NORMAL;
     float2 uv : TEXCOORD0;
     float2 lightmapUv : TEXCOORD1;
@@ -61,7 +63,9 @@ VSOutput VSMain(uint vertexId : SV_VertexID, [[vk::builtin("BaseInstance")]] uin
         v = pc.geometry + vertexOffset + uint64_t(vertexId) * stride;
         lightmapped = (vertexFlags & 1) != 0;
     }
-    float3 position = vk::RawBufferLoad<float3>(v, 4);
+    // `precise` (here and below) with the invariant position: the depth pre-pass draws these positions with other
+    // pipelines (VSDepthOnly, the cut-out parts' VSDepth), and the scene's draws then test for that very depth.
+    precise float3 position = vk::RawBufferLoad<float3>(v, 4);
     const float3 normal = vk::RawBufferLoad<float3>(v + 12, 4);
     // gfx::kMaterialOverSkin: a worn piece over the skin, pushed out along its normals by kOverSkinLift.
     if ((vk::RawBufferLoad<uint>(mesh + 20, 4) & (1u << 25)) != 0 && dot(normal, normal) > 0.0) position += normalize(normal) * 0.06;
@@ -70,7 +74,7 @@ VSOutput VSMain(uint vertexId : SV_VertexID, [[vk::builtin("BaseInstance")]] uin
     const float4 r0 = vk::RawBufferLoad<float4>(record, 16);
     const float4 r1 = vk::RawBufferLoad<float4>(record + 16, 16);
     const float4 r2 = vk::RawBufferLoad<float4>(record + 32, 16);
-    float3 world = float3(dot(r0.xyz, position) + r0.w, dot(r1.xyz, position) + r1.w, dot(r2.xyz, position) + r2.w);
+    precise float3 world = float3(dot(r0.xyz, position) + r0.w, dot(r1.xyz, position) + r1.w, dot(r2.xyz, position) + r2.w);
     // Foliage sway (Modern): plants' parts (gfx::kMaterialFoliage) lean with the wind,
     // more the higher they are above the object's origin; neighbours out of step.
     const uint material = vk::RawBufferLoad<uint>(mesh + 20, 4);
@@ -82,7 +86,8 @@ VSOutput VSMain(uint vertexId : SV_VertexID, [[vk::builtin("BaseInstance")]] uin
         world.xz += float2(0.8, 0.6) * sway;
     }
     VSOutput output;
-    output.position = mul(pc.viewProj, float4(world, 1.0));
+    precise float4 clip = mul(pc.viewProj, float4(world, 1.0));
+    output.position = clip;
     output.viewDepth = output.position.w;
     output.normal = float3(dot(r0.xyz, normal), dot(r1.xyz, normal), dot(r2.xyz, normal));
     output.uv = vk::RawBufferLoad<float2>(v + 24, 4);
@@ -438,7 +443,7 @@ float4 PSBlended(VSOutput input, bool front : SV_IsFrontFace) : SV_Target {
 
 // The sun's shadow maps (G1): depth only; cut-out materials and fading instances leave their holes.
 struct DepthOutput {
-    float4 position : SV_Position;
+    [[vk::ext_decorate(18)]] float4 position : SV_Position; // invariant, as VSOutput's
     float2 uv : TEXCOORD0;
     nointerpolation uint texture : TEXTURE;
     nointerpolation uint material : MATERIAL;
@@ -469,6 +474,6 @@ void PSDepth(DepthOutput input) {
 }
 
 // Solid shadow casters: the position only, no fragment shader (the GPU's early depth test kept).
-float4 VSDepthOnly(uint vertexId : SV_VertexID, [[vk::builtin("BaseInstance")]] uint drawIndex : BASEINSTANCE) : SV_Position {
+[[vk::ext_decorate(18)]] float4 VSDepthOnly(uint vertexId : SV_VertexID, [[vk::builtin("BaseInstance")]] uint drawIndex : BASEINSTANCE) : SV_Position {
     return VSMain(vertexId, drawIndex).position;
 }

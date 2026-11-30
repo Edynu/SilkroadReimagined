@@ -32,7 +32,9 @@ static const uint kTileOffset = kSampleOffset + 36 * 289 * 8;
 static const uint kTileStride = 36;
 
 struct VSOutput {
-    float4 position : SV_Position;
+    // Invariant (SPIR-V decoration 18): the depth pre-pass draws it with a depth-only pipeline, the scene's draw then
+    // tests for equal depth.
+    [[vk::ext_decorate(18)]] float4 position : SV_Position;
     float2 sample : TEXCOORD0; // in height samples across the block (0..16)
     float3 lit : COLOR0;       // the vertex's lit colour (fixed-function lighting)
     float viewDepth : DEPTH;   // for the fog
@@ -96,9 +98,12 @@ VSOutput VSMain(uint vertexId : SV_VertexID) {
         }
     }
 
-    const float3 world = offset + float3(float(block % 6) * 320.0 + float(sx) * 20.0, height, float(block / 6) * 320.0 + float(sz) * 20.0);
+    // `precise`: the depth pre-pass draws these positions with a pipeline of its own and the terrain's draw then tests for
+    // that very depth: the same operations, never fused.
+    precise const float3 world = offset + float3(float(block % 6) * 320.0 + float(sx) * 20.0, height, float(block / 6) * 320.0 + float(sz) * 20.0);
     VSOutput output;
-    output.position = mul(pc.viewProj, float4(world, 1.0));
+    precise float4 clip = mul(pc.viewProj, float4(world, 1.0));
+    output.position = clip;
     output.sample = float2(sx, sz);
     // The original's lit colour while the terrain draws: the world material is emissive
     // c5 and nothing else; its vertices carry no colour, so D3D9 takes the material's diffuse (0)

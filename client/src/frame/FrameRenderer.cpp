@@ -147,7 +147,8 @@ void FrameRenderer::Render(const FrameSnapshot& snapshot) {
     pacer_.Wait();
     const auto presented = Clock::now();
     if (lastPresent_ != Clock::time_point{}) {
-        recorder_.Add({Ms(presented - lastPresent_), feedback.renderWorkMs, snapshot.gameWorkMs, snapshot.burst, streamingMs});
+        recorder_.Add({Ms(presented - lastPresent_), feedback.renderWorkMs, snapshot.gameWorkMs, snapshot.burst, streamingMs,
+                       feedback.device.gpuIdleMs, feedback.device.fenceWaitMs, feedback.device.acquireMs, feedback.device.presentMs});
     }
     lastPresent_ = presented;
 

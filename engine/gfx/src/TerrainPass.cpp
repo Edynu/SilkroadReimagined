@@ -82,6 +82,19 @@ bool TerrainPass::Init(rhi::Device& device, rhi::Format color, rhi::Format depth
     desc.depthFormat = depth;
     desc.debugName = "terrain";
     pipeline_ = device.CreateGraphicsPipeline(desc);
+    // The depth pre-pass: the same vertex shader (its position invariant), no fragment shader; then the terrain where the
+    // depth is its own.
+    rhi::GraphicsPipelineDesc depthOnly = desc;
+    depthOnly.fragmentShader = {};
+    depthOnly.depthOnly = true;
+    depthOnly.colorFormat = rhi::Format::Unknown;
+    depthOnly.debugName = "terrain: depth pre-pass";
+    depthOnly_ = device.CreateGraphicsPipeline(depthOnly);
+    rhi::GraphicsPipelineDesc afterDepth = desc;
+    afterDepth.depthWrite = false;
+    afterDepth.depthEqual = true;
+    afterDepth.debugName = "terrain, after the pre-pass";
+    afterDepth_ = device.CreateGraphicsPipeline(afterDepth);
     rhi::GraphicsPipelineDesc shadow = desc;
     shadow.vertexShader = Spirv(kTerrainShadowVertexShader);
     shadow.fragmentShader = Spirv(kTerrainShadowPixelShader);
@@ -116,7 +129,7 @@ bool TerrainPass::Init(rhi::Device& device, rhi::Format color, rhi::Format depth
     water.fragmentEntry = "PSIceModern";
     water.debugName = "ice (modern)";
     iceModern_ = device.CreateGraphicsPipeline(water);
-    if (!pipeline_ || !shadow_ || !water_pipeline_ || !waterModern_ || !iceModern_) {
+    if (!pipeline_ || !depthOnly_ || !afterDepth_ || !shadow_ || !water_pipeline_ || !waterModern_ || !iceModern_) {
         error = "cannot create the terrain pipeline";
         return false;
     }
@@ -128,6 +141,8 @@ bool TerrainPass::Init(rhi::Device& device, rhi::Format color, rhi::Format depth
 void TerrainPass::Shutdown() {
     if (device_ == nullptr) return;
     device_->DestroyPipeline(pipeline_);
+    device_->DestroyPipeline(depthOnly_);
+    device_->DestroyPipeline(afterDepth_);
     device_->DestroyPipeline(shadow_);
     device_->DestroyPipeline(water_pipeline_);
     device_->DestroyPipeline(waterModern_);
@@ -215,9 +230,20 @@ void TerrainPass::Prepare(std::span<const Region> regions, const glm::mat4& view
                                          water_.begin());
 }
 
-void TerrainPass::Draw(rhi::CommandList& cmd, const glm::mat4& viewProj, const GeometryPool& pool, std::uint64_t frame) const {
-    if (blocks_.empty()) return;
+void TerrainPass::Draw(rhi::CommandList& cmd, const glm::mat4& viewProj, const GeometryPool& pool, std::uint64_t frame,
+                       bool afterPrepass) const {
     SR_ZONE("render: terrain");
+    Record(cmd, afterPrepass ? afterDepth_ : pipeline_, viewProj, pool, frame);
+}
+
+void TerrainPass::DrawDepth(rhi::CommandList& cmd, const glm::mat4& viewProj, const GeometryPool& pool, std::uint64_t frame) const {
+    SR_ZONE("render: terrain depth");
+    Record(cmd, depthOnly_, viewProj, pool, frame);
+}
+
+void TerrainPass::Record(rhi::CommandList& cmd, rhi::PipelineHandle pipeline, const glm::mat4& viewProj, const GeometryPool& pool,
+                         std::uint64_t frame) const {
+    if (blocks_.empty()) return;
     const std::size_t bytes = sizeof(Constants) + blocks_.size() * sizeof(Block);
     const rhi::TransientAllocation alloc = device_->AllocateTransient(bytes, 16);
     if (alloc.cpu == nullptr) return;
@@ -230,7 +256,7 @@ void TerrainPass::Draw(rhi::CommandList& cmd, const glm::mat4& viewProj, const G
     push.viewProj = viewProj;
     push.data = alloc.gpuAddress;
     push.frame = frame;
-    cmd.BindPipeline(pipeline_);
+    cmd.BindPipeline(pipeline);
     // No vertex or index buffer: the vertex shader makes each block's tiles from its id; a draw for
     // each level of detail (16 x 16 tiles a block, 8 x 8, 4 x 4, 2 x 2).
     std::uint32_t first = 0;

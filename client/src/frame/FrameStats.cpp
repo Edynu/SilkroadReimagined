@@ -52,6 +52,21 @@ std::string FrameRecorder::Summary() const {
     if (st.worst > 0) {
         out += std::format("\nstreaming (render thread) ms avg {:.3f} p99 {:.3f} worst {:.3f}", st.average, st.p99, st.worst);
     }
+    // Between frames: where a frame longer than its GPU work goes.
+    {
+        std::vector<double> idle, fence, acquire, present;
+        for (std::size_t i = skip; i < samples_.size(); ++i) {
+            const Sample& s = samples_[i];
+            if (s.gpuIdleMs >= 0) idle.push_back(s.gpuIdleMs);
+            fence.push_back(s.fenceWaitMs);
+            acquire.push_back(s.acquireMs);
+            present.push_back(s.presentMs);
+        }
+        const Spread gi = SpreadOf(idle), fw = SpreadOf(fence), aq = SpreadOf(acquire), pr = SpreadOf(present);
+        out += std::format("\nbetween frames: the GPU idle before a frame avg {:.2f} p50 {:.2f} p99 {:.2f} ms; the render thread waits for the GPU "
+                           "avg {:.2f}, for the swapchain's image avg {:.2f} p99 {:.2f}, submits and presents avg {:.2f} p99 {:.2f} ms",
+                           gi.average, gi.p50, gi.p99, fw.average, aq.average, aq.p99, pr.average, pr.p99);
+    }
     if (!burstIntervals.empty()) {
         out += std::format("\nbursts: worst frame {:.2f} ms within 10 frames of a burst, {:.2f}x the median", b.worst,
                            f.p50 > 0 ? b.worst / f.p50 : 0.0);

@@ -649,6 +649,11 @@ private:
     double timestampPeriodNs_ = 0.0;
     std::uint64_t timestampMask_ = 0;
     float lastGpuMs_ = -1.0f;
+    // Between frames (FrameStats): the GPU's idle before the last measured frame began (from its timestamps: its start
+    // less the end of the one before), and the CPU's waits of the frame being recorded.
+    std::uint64_t lastEndTick_ = 0;
+    bool haveLastEnd_ = false;
+    float lastGpuIdleMs_ = -1.0f, fenceWaitMs_ = 0.0f, acquireMs_ = 0.0f;
     std::vector<GpuTimer> lastTimers_;
 
     SlotPool<VkTexture, TextureTag> textures_{kMaxBindlessTextures};
@@ -1376,7 +1381,10 @@ bool VulkanDevice::CreateSwapchain(std::uint32_t width, std::uint32_t height, st
     swapchainCanCopy_ = (caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0;
     VkSwapchainCreateInfoKHR info{VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
     info.surface = surface_;
-    info.minImageCount = std::max(caps.minImageCount, 3u);
+    // Four images: with three the GPU waited for one to come back from the presentation engine before many frames (in a
+    // window: 1.0 ms a frame on average, 5.7 at the 99th percentile; 0.5 and 1.6 with four). The frames in flight stay
+    // two, so the CPU runs no further ahead (no more latency with vertical sync).
+    info.minImageCount = std::max(caps.minImageCount, 4u);
     if (caps.maxImageCount != 0) info.minImageCount = std::min(info.minImageCount, caps.maxImageCount);
     info.imageFormat = chosen.format;
     info.imageColorSpace = chosen.colorSpace;
@@ -2080,7 +2088,9 @@ VkPipeline VulkanDevice::BuildPipeline(const GraphicsPipelineDesc& desc, VkSampl
     VkPipelineDepthStencilStateCreateInfo depth{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
     depth.depthTestEnable = desc.depthTest;
     depth.depthWriteEnable = desc.depthWrite;
-    depth.depthCompareOp = desc.reversedDepth ? VK_COMPARE_OP_GREATER_OR_EQUAL : VK_COMPARE_OP_LESS_OR_EQUAL;
+    depth.depthCompareOp = desc.depthEqual      ? VK_COMPARE_OP_EQUAL
+                           : desc.reversedDepth ? VK_COMPARE_OP_GREATER_OR_EQUAL
+                                                : VK_COMPARE_OP_LESS_OR_EQUAL;
 
     VkPipelineColorBlendAttachmentState blend{};
     blend.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT |
@@ -2491,7 +2501,9 @@ CommandList* VulkanDevice::BeginFrame() {
 
     FrameData& frame = frames_[frameIndex_];
     // The slot's previous frame must be finished before its command buffers are reused.
+    const auto fenceStart = std::chrono::steady_clock::now();
     WaitForFrame(frame.number);
+    fenceWaitMs_ = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - fenceStart).count();
     completedFrames_ = std::max(completedFrames_, CompletedFrame());
     FlushDeletions(false);
     {
@@ -2507,6 +2519,11 @@ CommandList* VulkanDevice::BeginFrame() {
                 return static_cast<float>(static_cast<double>((ticks[a + 1] - ticks[a]) & timestampMask_) * timestampPeriodNs_ / 1.0e6);
             };
             lastGpuMs_ = ms(0);
+            // The frames are read in the order they ran: this one's start less the last one's end.
+            lastGpuIdleMs_ = haveLastEnd_ ? static_cast<float>(static_cast<double>((ticks[0] - lastEndTick_) & timestampMask_) * timestampPeriodNs_ / 1.0e6)
+                                          : -1.0f;
+            lastEndTick_ = ticks[1];
+            haveLastEnd_ = true;
             lastTimers_.clear();
             for (std::size_t t = 0; t < frame.timers.size(); ++t) lastTimers_.push_back({frame.timers[t], ms(2 + 2 * static_cast<std::uint32_t>(t))});
         }
@@ -2519,8 +2536,10 @@ CommandList* VulkanDevice::BeginFrame() {
     for (std::size_t i = 0; i < frame.recordersUsed; ++i) SR_VK_CHECK(vkResetCommandPool(device_, frame.recorders[i].pool, 0));
     frame.recordersUsed = 0;
 
+    const auto acquireStart = std::chrono::steady_clock::now();
     const VkResult acquire =
         vkAcquireNextImageKHR(device_, swapchain_, UINT64_MAX, frame.imageAcquired, VK_NULL_HANDLE, &imageIndex_);
+    acquireMs_ = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - acquireStart).count();
     if (acquire == VK_ERROR_OUT_OF_DATE_KHR) {
         swapchainDirty_ = true;
         return nullptr;
@@ -2574,6 +2593,9 @@ void VulkanDevice::EndFrame(std::vector<std::uint8_t>* capture) {
     frameActive_ = false;
     lastStats_ = commandList_.stats;
     lastStats_.gpuMs = lastGpuMs_;
+    lastStats_.gpuIdleMs = lastGpuIdleMs_;
+    lastStats_.fenceWaitMs = fenceWaitMs_;
+    lastStats_.acquireMs = acquireMs_;
     FrameData& frame = frames_[frameIndex_];
     VkImage image = swapchainImages_[imageIndex_];
 
@@ -2662,11 +2684,13 @@ void VulkanDevice::EndFrame(std::vector<std::uint8_t>* capture) {
     present.pImageIndices = &imageIndex_;
     VkResult result = VK_SUCCESS;
     {
+        const auto presentStart = std::chrono::steady_clock::now();
         std::lock_guard queue(queueMutex_);
         SR_VK_CHECK(vkQueueSubmit2(queue_, 1, &submit, VK_NULL_HANDLE));
         frame.number = number;
         submittedFrames_.store(number, std::memory_order_release);
         result = vkQueuePresentKHR(queue_, &present);
+        lastStats_.presentMs = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - presentStart).count();
     }
     if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR) swapchainDirty_ = true;
 

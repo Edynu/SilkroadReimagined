@@ -170,6 +170,9 @@ struct GraphicsPipelineDesc {
     // Reversed depth (1 at the near plane, 0 at the far; the scene's views): nearer is greater, the test passes on
     // greater or equal. Otherwise less or equal.
     bool reversedDepth = false;
+    // The test passes only on the depth already there (after a depth pre-pass drew the same triangles): each pixel shaded
+    // once, by the nearest surface.
+    bool depthEqual = false;
     bool wireframe = false;
     Format colorFormat = Format::Unknown; // Unknown = the swapchain format
     Format depthFormat = Format::Unknown; // Unknown = no depth attachment
@@ -378,6 +381,13 @@ public:
         std::uint64_t streamedBytes = 0;
         std::uint32_t dispatches = 0;    // compute dispatches
         std::uint32_t indirectDraws = 0; // indirect draw calls (each draws what the GPU listed)
+        // Between frames: how long the GPU stood idle before the measured frame's commands began (since the frame before
+        // it ended; -1 unknown), and this frame's waits on the CPU: for the GPU to finish the frame its slot held, for the
+        // swapchain's image, and its submission with the present.
+        float gpuIdleMs = -1.0f;
+        float fenceWaitMs = 0.0f;
+        float acquireMs = 0.0f;
+        float presentMs = 0.0f;
     };
     virtual FrameStats LastFrameStats() const = 0;
     struct GpuTimer {

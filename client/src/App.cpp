@@ -293,6 +293,8 @@ int Run(const core::Config& config) {
     }
     // What is reserved before play (the shadow atlases, the Modern steps' targets and the probes come with their first frame).
     core::LogInfo("{}", sceneRenderer.MemorySummary());
+    // --depth-prepass false: the scene shaded in its draws' order, without the depth pre-pass (for comparing).
+    sceneRenderer.SetDepthPrepass(config.GetBool("depth-prepass", true));
     // --shadow-look sun,widest,height,amount,low,high: the sun shadows' look, for tuning (SceneRenderer::ShadowLook; a value
     // left empty keeps its default).
     if (const std::string look = config.GetString("shadow-look", ""); !look.empty()) {

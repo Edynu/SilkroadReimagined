@@ -168,6 +168,62 @@ bool WorldPass::Init(rhi::Device& device, rhi::Format color, rhi::Format depth, 
         draw.debugName = "world, translucent";
         pipelines_[kBucketBlended] = device.CreateGraphicsPipeline(draw);
     }
+    prepass_.fill({});
+    equal_.fill({});
+    if (limits.prepass && !limits.depthOnly) {
+        // The pre-pass: the solid parts by the shadow casters' position-only shader (no fragment shader), the cut-out
+        // ones by their pair (their holes left); the positions invariant, the very same as the scene's.
+        rhi::GraphicsPipelineDesc pre;
+        pre.vertexShader = Spirv(kWorldDepthOnlyVertexShader);
+        pre.vertexEntry = "VSDepthOnly";
+        pre.depthTest = true;
+        pre.depthWrite = true;
+        pre.reversedDepth = true;
+        pre.depthOnly = true;
+        pre.colorFormat = rhi::Format::Unknown;
+        pre.depthFormat = depth;
+        pre.cull = rhi::CullMode::Back;
+        pre.debugName = "world: depth pre-pass";
+        prepass_[kBucketCulled] = device.CreateGraphicsPipeline(pre);
+        pre.cull = rhi::CullMode::None;
+        pre.debugName = "world: depth pre-pass, two-sided";
+        prepass_[kBucketTwoSided] = device.CreateGraphicsPipeline(pre);
+        pre.vertexShader = Spirv(kWorldDepthVertexShader);
+        pre.vertexEntry = "VSDepth";
+        pre.fragmentShader = Spirv(kWorldDepthPixelShader);
+        pre.fragmentEntry = "PSDepth";
+        pre.debugName = "world: depth pre-pass, two-sided, cut out";
+        prepass_[kBucketTwoSidedCutout] = device.CreateGraphicsPipeline(pre);
+        pre.cull = rhi::CullMode::Back;
+        pre.debugName = "world: depth pre-pass, cut out";
+        prepass_[kBucketCulledCutout] = device.CreateGraphicsPipeline(pre);
+        // After it: the scene's shaders where the depth is the part's own, none written (the cut-out parts still discard
+        // their holes, against a surface the pre-pass left at the very same depth behind one).
+        rhi::GraphicsPipelineDesc after;
+        after.vertexShader = Spirv(kWorldVertexShader);
+        after.vertexEntry = "VSMain";
+        after.fragmentShader = Spirv(kWorldPixelShader);
+        after.fragmentEntry = "PSMain";
+        after.depthTest = true;
+        after.depthWrite = false;
+        after.depthEqual = true;
+        after.reversedDepth = true;
+        after.colorFormat = color;
+        after.depthFormat = depth;
+        after.cull = rhi::CullMode::Back;
+        after.debugName = "world, after the pre-pass";
+        equal_[kBucketCulled] = device.CreateGraphicsPipeline(after);
+        after.cull = rhi::CullMode::None;
+        after.debugName = "world, two-sided, after the pre-pass";
+        equal_[kBucketTwoSided] = device.CreateGraphicsPipeline(after);
+        after.fragmentShader = Spirv(kWorldCutoutPixelShader);
+        after.fragmentEntry = "PSCutout";
+        after.debugName = "world, two-sided, cut out, after the pre-pass";
+        equal_[kBucketTwoSidedCutout] = device.CreateGraphicsPipeline(after);
+        after.cull = rhi::CullMode::Back;
+        after.debugName = "world, cut out, after the pre-pass";
+        equal_[kBucketCulledCutout] = device.CreateGraphicsPipeline(after);
+    }
 
     rhi::BufferDesc desc;
     desc.cpuVisible = false;
@@ -193,6 +249,9 @@ bool WorldPass::Init(rhi::Device& device, rhi::Format color, rhi::Format depth, 
     const std::uint64_t lists = views * kLists * std::uint64_t{maxDraws};
     reservedBytes_ = lists * (sizeof(rhi::DrawIndexedIndirectCommand) + kDrawRecordBytes) + kCountsBytes * (1 + kReadbackSlots);
     bool pipelines = pipelines_[kBucketCulled] && pipelines_[kBucketCulledCutout];
+    if (limits.prepass && !limits.depthOnly) {
+        for (std::uint32_t b = 0; b < kBucketBlended; ++b) pipelines = pipelines && prepass_[b] && equal_[b];
+    }
     if (!limits.depthOnly) pipelines = pipelines && pipelines_[kBucketTwoSided] && pipelines_[kBucketTwoSidedCutout] && pipelines_[kBucketBlended];
     if (!cull_ || !pipelines || !commands_ || !counts_ || !draws_ || !readback_ ||
         device.StorageIndex(counts_) == 0) {
@@ -205,9 +264,11 @@ bool WorldPass::Init(rhi::Device& device, rhi::Format color, rhi::Format depth, 
 void WorldPass::Shutdown() {
     if (device_ == nullptr) return;
     device_->DestroyPipeline(cull_);
-    for (rhi::PipelineHandle& pipeline : pipelines_) {
-        if (pipeline) device_->DestroyPipeline(pipeline);
-        pipeline = {};
+    for (auto* set : {&pipelines_, &prepass_, &equal_}) {
+        for (rhi::PipelineHandle& pipeline : *set) {
+            if (pipeline) device_->DestroyPipeline(pipeline);
+            pipeline = {};
+        }
     }
     device_->DestroyBuffer(commands_);
     device_->DestroyBuffer(counts_);
@@ -337,7 +398,7 @@ WorldPass::Lists WorldPass::AddCulling(RenderGraph& graph, RenderGraph::Resource
 }
 
 void WorldPass::Draw(rhi::CommandList& cmd, const glm::mat4& viewProj, const GeometryPool& pool, const GpuScene& scene,
-                     const MeshTable& table, std::uint64_t frame, Phase phase, Parts parts) const {
+                     const MeshTable& table, std::uint64_t frame, Phase phase, Parts parts, bool afterPrepass) const {
     if (scene.High() == 0) return;
     cmd.BindIndexBuffer(pool.Buffer(), 0, false);
     DrawPush push;
@@ -352,7 +413,29 @@ void WorldPass::Draw(rhi::CommandList& cmd, const glm::mat4& viewProj, const Geo
     for (std::uint32_t bucket = 0; bucket < kBucketCount; ++bucket) {
         if (bucket == kBucketBlended ? parts == Parts::Solid : parts == Parts::Translucent) continue;
         if (!pipelines_[bucket]) continue;
-        cmd.BindPipeline(pipelines_[bucket]);
+        cmd.BindPipeline(afterPrepass && equal_[bucket] ? equal_[bucket] : pipelines_[bucket]);
+        cmd.PushConstants(&push, sizeof(push));
+        const std::uint32_t list = bucket + (phase == Phase::AfterWater ? kBucketCount : 0);
+        cmd.DrawIndexedIndirectCount(commands_, std::size_t{list} * maxDraws * sizeof(rhi::DrawIndexedIndirectCommand), counts_,
+                                     std::size_t{list} * 4, maxDraws);
+    }
+}
+
+void WorldPass::DrawPrepass(rhi::CommandList& cmd, const glm::mat4& viewProj, const GeometryPool& pool, const GpuScene& scene,
+                            const MeshTable& table, std::uint64_t frame, Phase phase) const {
+    if (scene.High() == 0 || !prepass_[kBucketCulled]) return;
+    cmd.BindIndexBuffer(pool.Buffer(), 0, false);
+    DrawPush push;
+    push.viewProj = viewProj;
+    push.geometry = pool.Address();
+    push.instances = scene.Address();
+    push.meshes = table.Address();
+    push.draws = device_->BufferAddress(draws_);
+    push.arena = arenaAddress_;
+    push.frame = frame;
+    const std::uint32_t maxDraws = limits_.maxDraws;
+    for (std::uint32_t bucket = 0; bucket < kBucketBlended; ++bucket) {
+        cmd.BindPipeline(prepass_[bucket]);
         cmd.PushConstants(&push, sizeof(push));
         const std::uint32_t list = bucket + (phase == Phase::AfterWater ? kBucketCount : 0);
         cmd.DrawIndexedIndirectCount(commands_, std::size_t{list} * maxDraws * sizeof(rhi::DrawIndexedIndirectCommand), counts_,

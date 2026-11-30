@@ -92,6 +92,9 @@ public:
         double gameMs = 0;     // game thread work on the frame shown
         bool burst = false;    // a spawn burst was applied in the game frame shown
         double streamingMs = 0; // render thread: the asset store's update
+        // Between frames (rhi::Device::FrameStats): the GPU's idle before a frame began (-1 unknown), and the render
+        // thread's waits for the GPU (the slot's last frame), the swapchain's image, the submission with the present.
+        double gpuIdleMs = -1, fenceWaitMs = 0, acquireMs = 0, presentMs = 0;
     };
     void Add(const Sample& sample) {
         std::lock_guard lock(mutex_);

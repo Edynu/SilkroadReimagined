@@ -32,6 +32,9 @@ public:
         bool depthOnly = false;
         // Views culled at once (the shadow cascades): lists for each.
         std::uint32_t views = 1;
+        // A depth pre-pass for its view (the scene's): DrawPrepass writes the solid and cut-out parts' depth alone, then
+        // Draw (`afterPrepass`) shades them where the depth is theirs: every pixel once, by the nearest surface.
+        bool prepass = false;
         // The pass's name in its graph passes' names (their GPU timers) and its usage report: "world: cull (name)".
         const char* name = "world";
     };
@@ -66,8 +69,15 @@ public:
     // (kBucketBlended, last), or both; the Modern water draws the translucent parts after itself.
     enum class Phase { BeforeWater, AfterWater };
     enum class Parts { All, Solid, Translucent };
+    // `afterPrepass` (Limits::prepass, DrawPrepass drawn this frame): the solid and cut-out parts tested for their own
+    // depth, none written: each pixel shaded once, by the surface the pre-pass left nearest.
     void Draw(rhi::CommandList& cmd, const glm::mat4& viewProj, const GeometryPool& pool, const GpuScene& scene,
-              const MeshTable& table, std::uint64_t frame, Phase phase, Parts parts = Parts::All) const;
+              const MeshTable& table, std::uint64_t frame, Phase phase, Parts parts = Parts::All, bool afterPrepass = false) const;
+    // The depth pre-pass (Limits::prepass), in a depth-only pass on the scene's depth: `phase`'s solid and cut-out lists,
+    // their depth alone (the cut-out parts leave their holes). `frame`: the same FrameConstants as the scene's draws (the
+    // swaying plants move alike).
+    void DrawPrepass(rhi::CommandList& cmd, const glm::mat4& viewProj, const GeometryPool& pool, const GpuScene& scene,
+                     const MeshTable& table, std::uint64_t frame, Phase phase) const;
 
     // A depth-only pass (Limits::depthOnly): `view`'s lists, both phases, from `viewProj`. `frame`:
     // the FrameConstants' address (the foliage's sway), 0 none.
@@ -107,6 +117,10 @@ private:
     // draw with them; translucent parts cast no shadow).
     rhi::PipelineHandle cull_;
     std::array<rhi::PipelineHandle, kBucketCount> pipelines_{};
+    // With a depth pre-pass: its depth-only pipelines and the scene's after it (testing for equal depth), by bucket
+    // (the translucent one has neither).
+    std::array<rhi::PipelineHandle, kBucketCount> prepass_{};
+    std::array<rhi::PipelineHandle, kBucketCount> equal_{};
     rhi::BufferHandle commands_, counts_, draws_;
     std::uint64_t arenaAddress_ = 0; // the skin arena's vertices the last culling's draws read (0: none)
     // The counts copied after each culling into a slot of a mapped ring, read once its frame is done.

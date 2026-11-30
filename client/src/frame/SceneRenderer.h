@@ -71,6 +71,9 @@ public:
         float terminatorHigh = 0.25f; // and where that starts
     };
     void SetShadowLook(const ShadowLook& look) { shadowLook_ = look; }
+    // The depth pre-pass (on by default): the terrain's and the solid parts' depth first, then each pixel shaded once, by
+    // its nearest surface. Off: the scene shaded in its draws' order (for comparing).
+    void SetDepthPrepass(bool on) { depthPrepass_ = on; }
     // Inside the swapchain pass.
     void Composite(rhi::CommandList& cmd);
     // The overlay's colour (0 when it has nothing), and its composite (blended, inside the swapchain
@@ -228,6 +231,7 @@ private:
     float shadowStrength_ = 0.0f;
     int shadowFilter_ = 0;
     ShadowLook shadowLook_;
+    bool depthPrepass_ = true;
     // Terrain: the regions drawn this frame (kept alive while recording).
     gfx::TerrainPass terrainPass_;
     gfx::AssetId shadowTexture_; // skybox\shadowsphere.ddj, held while the renderer lives

@@ -51,8 +51,12 @@ public:
     void Prepare(std::span<const Region> regions, const glm::mat4& viewProj, const glm::vec3& eye,
                  const std::array<float, 3>& lodDistances = {});
     float WaterLevel() const { return waterLevel_; }
-    // Inside the graphics pass that reads the geometry pool; `frame` the FrameConstants' address.
-    void Draw(rhi::CommandList& cmd, const glm::mat4& viewProj, const GeometryPool& pool, std::uint64_t frame) const;
+    // Inside the graphics pass that reads the geometry pool; `frame` the FrameConstants' address. `afterPrepass`: DrawDepth
+    // drew these blocks' depth this frame, so the draw tests for equal depth and writes none.
+    void Draw(rhi::CommandList& cmd, const glm::mat4& viewProj, const GeometryPool& pool, std::uint64_t frame,
+              bool afterPrepass = false) const;
+    // The depth pre-pass (the scene's view): the blocks' depth alone, in a depth-only pass.
+    void DrawDepth(rhi::CommandList& cmd, const glm::mat4& viewProj, const GeometryPool& pool, std::uint64_t frame) const;
 
     // A blob shadow: centre (on the ground) and the square's side, in world units.
     struct Shadow {
@@ -79,6 +83,9 @@ public:
     std::uint32_t VisibleWater() const { return static_cast<std::uint32_t>(water_.size()); }
 
 private:
+    void Record(rhi::CommandList& cmd, rhi::PipelineHandle pipeline, const glm::mat4& viewProj, const GeometryPool& pool,
+                std::uint64_t frame) const;
+
     struct Block {
         std::uint64_t region = 0; // offset of the region's range in the pool
         std::uint32_t block = 0;
@@ -103,6 +110,7 @@ private:
 
     rhi::Device* device_ = nullptr;
     rhi::PipelineHandle pipeline_, shadow_, water_pipeline_;
+    rhi::PipelineHandle depthOnly_, afterDepth_; // the depth pre-pass's, and the terrain's draw after it
     rhi::PipelineHandle waterModern_; // the Modern look's water (G2)
     rhi::PipelineHandle iceModern_;   // and its ice
     std::size_t iceFirst_ = 0;        // water_'s first ice block
