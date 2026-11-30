@@ -89,6 +89,8 @@ struct DeviceDesc {
     // The texture reserve is capped at 40% of the device-local memory budget.
     std::size_t stagingBytes = 64ull << 20;
     std::size_t textureReserveBytes = 1ull << 30;
+    // For tests: the device-local budget taken as at most this (a smaller card; 0: what the driver gives).
+    std::uint64_t budgetLimitBytes = 0;
 };
 
 enum class TextureUsage : std::uint8_t {

@@ -74,6 +74,9 @@ public:
     // The depth pre-pass (on by default): the terrain's and the solid parts' depth first, then each pixel shaded once, by
     // its nearest surface. Off: the scene shaded in its draws' order (for comparing).
     void SetDepthPrepass(bool on) { depthPrepass_ = on; }
+    // The sun shadows' atlas at most (frame/MemoryPlan.h: 4096 on a card under 6 GiB, 2048 under 2): a quality asking for
+    // more gets this.
+    void SetShadowAtlasLimit(std::uint32_t texels) { shadowAtlasMax_ = texels; }
     // Inside the swapchain pass.
     void Composite(rhi::CommandList& cmd);
     // The overlay's colour (0 when it has nothing), and its composite (blended, inside the swapchain
@@ -232,6 +235,7 @@ private:
     int shadowFilter_ = 0;
     ShadowLook shadowLook_;
     bool depthPrepass_ = true;
+    std::uint32_t shadowAtlasMax_ = 8192;
     // Terrain: the regions drawn this frame (kept alive while recording).
     gfx::TerrainPass terrainPass_;
     gfx::AssetId shadowTexture_; // skybox\shadowsphere.ddj, held while the renderer lives

@@ -187,6 +187,13 @@ struct ExtraBarOptions {
     bool open = true, vertical = true, twoLines = true, seeThrough = true, locked = false, fixed = false;
 };
 
+// What this machine was given at start (never saved; the Video page shows it): the video memory the driver gives the
+// program and the sun shadows' largest atlas that leaves (the performance plan's P11).
+struct MachineInfo {
+    std::uint64_t videoMemoryMib = 0; // 0: not known
+    std::uint32_t shadowAtlasMax = 8192;
+};
+
 struct Options {
     OnlineOptions online;
     ExtraBarOptions extraBar;
@@ -196,6 +203,7 @@ struct Options {
     Sight sight = Sight::Free;
     InputOptions input = InputOptions::Defaults();
     GameOptions game = GameOptions::Initial();
+    MachineInfo machine; // not saved
 
     // The file's text, and back; Parse keeps every default a line does not set or sets wrongly.
     std::string Serialize() const;

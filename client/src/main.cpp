@@ -56,6 +56,8 @@
 //                           hours,minutes,wager, war-end:GUILD, war-reward, strike:NAME,DAMAGE, attack:NAME,
 //                           window:hostile, wait; --guild-accept | --guild-decline answers proposals (a war's too)
 //                           without the box; --crest-dir DIR: guildmark.bmp / unionmark.bmp looked for there first
+//   video memory, reserved at start and sized by what the driver gives (frame/MemoryPlan.h; the log's "video memory" line):
+//     --vram-budget-mib N takes the driver's budget as at most N (a smaller card, for tests); the options below win
 //   streaming memory, reserved at start: --staging-mib N (64) --texture-reserve-mib N (1024) --geometry-mib N (512)
 //   --skin-arena-mib N (256): every live skinned character's vertices (32 bytes each), skinned once a frame for every view; one
 //     past it is not drawn until some leave

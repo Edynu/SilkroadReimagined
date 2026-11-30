@@ -308,7 +308,16 @@ void OptionWindow::BuildVideo(ui::Interface& ui) {
         if (rows[i].slot == 3 && videoRows_.back().combo != nullptr) videoRows_.back().combo->enabled = false;
     }
     for (std::size_t f = 0; f < FieldRows().size(); ++f) {
-        add(FieldRows()[f].label, std::vector<std::string>(FieldRows()[f].entries.begin(), FieldRows()[f].entries.end()), -1, int(f));
+        std::vector<std::string> entries(FieldRows()[f].entries.begin(), FieldRows()[f].entries.end());
+        // The sun shadows' qualities this card's memory holds smaller (frame/MemoryPlan.h): their atlas as given.
+        if (FieldRows()[f].field == &core::VideoOptions::sunShadows && context_.options != nullptr) {
+            static constexpr std::uint32_t kAtlas[5] = {0, 2048, 4096, 8192, 8192};
+            const std::uint32_t most = context_.options->machine.shadowAtlasMax;
+            for (std::size_t e = 1; e < entries.size() && e < std::size(kAtlas); ++e) {
+                if (kAtlas[e] > most) entries[e] += std::format(" ({}: this card)", most);
+            }
+        }
+        add(FieldRows()[f].label, entries, -1, int(f));
     }
     std::vector<std::string> limits;
     for (const int l : core::VideoOptions::FrameLimits()) limits.push_back(l == 0 ? "Vertical sync" : l < 0 ? "Unlimited" : std::to_string(l));

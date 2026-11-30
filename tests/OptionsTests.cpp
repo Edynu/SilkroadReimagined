@@ -3,6 +3,7 @@
 #include <cstdio>
 
 #include "sr/core/Options.h"
+#include "frame/MemoryPlan.h"
 
 using namespace sr::core;
 
@@ -210,4 +211,33 @@ TEST_CASE("options load from and save to a file") {
     CHECK(loaded.audio.environment == 12);
     std::remove(path.c_str());
     CHECK_FALSE(Options::Load("no_such_options_file.cfg", loaded));
+}
+
+TEST_CASE("MemoryPlan: the video memory reserved by what the driver gives") {
+    using sr::client::PlanMemory;
+    constexpr std::uint64_t MiB = 1ull << 20;
+    // Not known, and a large card: everything as before, the 8192 atlas.
+    for (const std::uint64_t budget : {std::uint64_t{0}, 6144 * MiB, 15569 * MiB}) {
+        const auto p = PlanMemory(budget);
+        CHECK(p.geometryMib == 512);
+        CHECK(p.skinMib == 256);
+        CHECK(p.shadowAtlasMax == 8192);
+    }
+    // Under 6 GiB: the 4096 atlas at most (the user's threshold), the rest as large as fits.
+    const auto medium = PlanMemory(6143 * MiB);
+    CHECK(medium.shadowAtlasMax == 4096);
+    CHECK(medium.geometryMib == 512);
+    CHECK(medium.skinMib == 192);
+    const auto small = PlanMemory(2048 * MiB);
+    CHECK(small.shadowAtlasMax == 4096);
+    CHECK(small.geometryMib == 384);
+    CHECK(small.skinMib == 128);
+    const auto smallest = PlanMemory(1536 * MiB);
+    CHECK(smallest.shadowAtlasMax == 2048);
+    CHECK(smallest.geometryMib == 256);
+    CHECK(smallest.skinMib == 96);
+    // What the smallest reserves beside the textures' 40 % stays within the budget with room for the draw lists and the
+    // screen's targets (about 250 MiB).
+    const std::uint64_t reserved = 1536 * 2 / 5 + smallest.geometryMib + smallest.skinMib + 2ull * 2048 * 2048 * 4 / MiB + 250;
+    CHECK(reserved < 1536);
 }

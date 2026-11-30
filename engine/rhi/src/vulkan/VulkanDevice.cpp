@@ -673,6 +673,7 @@ private:
     bool ownershipTransfer_ = false; // the transfer family differs from the graphics family (share resources)
     std::mutex transferMutex_;       // the transfer queue, when it is not the graphics queue
     bool memoryBudget_ = false;      // VK_EXT_memory_budget enabled
+    std::uint64_t budgetLimit_ = 0;  // DeviceDesc::budgetLimitBytes
     VmaPool texturePool_ = nullptr;  // reserved memory for streamed textures
     std::size_t textureReserve_ = 0; // its size
     VkSemaphore uploadTimeline_ = VK_NULL_HANDLE; // value = the last transfer submission finished
@@ -719,6 +720,7 @@ VKAPI_ATTR VkBool32 VKAPI_CALL VulkanDevice::DebugCallback(VkDebugUtilsMessageSe
 }
 
 bool VulkanDevice::Init(const DeviceDesc& desc, std::string& error) {
+    budgetLimit_ = desc.budgetLimitBytes;
     vsync_ = desc.vsync;
     if (!CreateInstance(desc.validation, desc.syncValidation, desc.gpuValidation, error)) return false;
 
@@ -2316,7 +2318,8 @@ Device::StreamingInfo VulkanDevice::GetStreamingInfo() const {
 
 Device::MemoryBudget VulkanDevice::GetMemoryBudget() const {
     MemoryBudget out;
-    if (!memoryBudget_) return out;
+    if (allocator_ == nullptr) return out;
+    // With VK_EXT_memory_budget the driver's; without it VMA's estimate (most of the heap, its own allocations as usage).
     const VkPhysicalDeviceMemoryProperties* props = nullptr;
     vmaGetMemoryProperties(allocator_, &props);
     std::array<VmaBudget, VK_MAX_MEMORY_HEAPS> budgets{};
@@ -2326,6 +2329,7 @@ Device::MemoryBudget VulkanDevice::GetMemoryBudget() const {
         out.usage += budgets[h].usage;
         out.budget += budgets[h].budget;
     }
+    if (budgetLimit_ > 0) out.budget = std::min(out.budget, budgetLimit_);
     return out;
 }
 

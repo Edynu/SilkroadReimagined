@@ -1020,7 +1020,7 @@ void SceneRenderer::PrepareShadows(const SceneView& view, int quality) {
     // the cascades' views stay put while it creeps, and a step redraws them all at once.
     if (drawnShadows_.count > 0 && glm::dot(toLight, shadowLight_) > 0.9999985f) toLight = shadowLight_;
     static constexpr std::uint32_t kAtlas[5] = {0, 2048, 4096, 8192, 8192};
-    const std::uint32_t size = kAtlas[quality];
+    const std::uint32_t size = std::min(kAtlas[quality], std::max<std::uint32_t>(shadowAtlasMax_, 1024)); // the card's memory
     if (size != shadowSize_) {
         device_->DestroyTexture(movingAtlas_);
         device_->DestroyTexture(staticAtlas_);

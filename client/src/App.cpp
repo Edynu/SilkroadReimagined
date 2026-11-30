@@ -16,6 +16,7 @@
 
 #include "audio/GameAudio.h"
 #include "bench/CrowdRenderer.h"
+#include "frame/MemoryPlan.h"
 #include "frame/FrameRenderer.h"
 #include "frame/FrameSnapshot.h"
 #include "frame/FrameStats.h"
@@ -249,12 +250,23 @@ int Run(const core::Config& config) {
     // Streaming memory, reserved now.
     deviceDesc.stagingBytes = static_cast<std::size_t>(std::max(8, config.GetInt("staging-mib", 64))) << 20;
     deviceDesc.textureReserveBytes = static_cast<std::size_t>(std::max(0, config.GetInt("texture-reserve-mib", 1024))) << 20;
+    // --vram-budget-mib N: the driver's budget taken as at most N (a smaller card, for tests).
+    deviceDesc.budgetLimitBytes = static_cast<std::uint64_t>(std::max(0, config.GetInt("vram-budget-mib", 0))) << 20;
     std::unique_ptr<rhi::Device> device = rhi::CreateVulkanDevice(deviceDesc, error);
     if (!device) {
         core::LogError("{}", error);
         return 1;
     }
     core::LogInfo("GPU: {}", device->AdapterName());
+    // What is reserved from here by the card's memory (frame/MemoryPlan.h); an option given on the command line wins.
+    const MemoryPlan memoryPlan = PlanMemory(device->GetMemoryBudget().budget);
+    options.machine.videoMemoryMib = memoryPlan.budgetMib;
+    options.machine.shadowAtlasMax = memoryPlan.shadowAtlasMax;
+    core::LogInfo("video memory: the driver gives {} MiB (a {} card): textures {} MiB, geometry {} MiB, skinning {} MiB, the sun "
+                  "shadows' atlas at most {}",
+                  memoryPlan.budgetMib, memoryPlan.tier, device->GetStreamingInfo().textureReserve >> 20,
+                  config.GetInt("geometry-mib", int(memoryPlan.geometryMib)), config.GetInt("skin-arena-mib", int(memoryPlan.skinMib)),
+                  memoryPlan.shadowAtlasMax);
 
     devui::ImGuiLayer imgui;
     if (!imgui.Init(*device, window, error)) {
@@ -282,7 +294,7 @@ int Run(const core::Config& config) {
     // Models, textures and animations stream through the asset store.
     gfx::AssetStore assets(*device, files, jobs);
     gfx::AssetStoreDesc assetDesc;
-    assetDesc.geometryBytes = static_cast<std::size_t>(std::max(16, config.GetInt("geometry-mib", 512))) << 20;
+    assetDesc.geometryBytes = static_cast<std::size_t>(std::max(16, config.GetInt("geometry-mib", int(memoryPlan.geometryMib)))) << 20;
     assetDesc.textureBudgetBytes = std::max<std::uint64_t>(device->GetStreamingInfo().textureReserve, 64ull << 20); // the reserve, no more
     if (!assets.Init(assetDesc, error)) {
         core::LogError("{}", error);
@@ -303,7 +315,7 @@ int Run(const core::Config& config) {
     // The skinning arena (32 bytes a vertex): every live skinned character's vertices, seen or not, skinned once a frame
     // for every view (gfx::SkinArena); one that finds no room is not drawn until some leave. 256 MiB holds 8 M vertices:
     // 2,000 walkers need about 4 M.
-    const std::uint64_t skinMib = static_cast<std::uint64_t>(std::clamp(config.GetInt("skin-arena-mib", 256), 16, 4096));
+    const std::uint64_t skinMib = static_cast<std::uint64_t>(std::clamp(config.GetInt("skin-arena-mib", int(memoryPlan.skinMib)), 16, 4096));
     if (!sceneRenderer.Init(*device, assets, static_cast<std::uint32_t>((skinMib << 20) / 32), error)) {
         core::LogError("{}", error);
         return 1;
@@ -312,6 +324,7 @@ int Run(const core::Config& config) {
     core::LogInfo("{}", sceneRenderer.MemorySummary());
     // --depth-prepass false: the scene shaded in its draws' order, without the depth pre-pass (for comparing).
     sceneRenderer.SetDepthPrepass(config.GetBool("depth-prepass", true));
+    sceneRenderer.SetShadowAtlasLimit(memoryPlan.shadowAtlasMax);
     // --shadow-look sun,widest,height,amount,low,high: the sun shadows' look, for tuning (SceneRenderer::ShadowLook; a value
     // left empty keeps its default).
     if (const std::string look = config.GetString("shadow-look", ""); !look.empty()) {
