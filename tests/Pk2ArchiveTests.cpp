@@ -1,6 +1,10 @@
 #include <doctest/doctest.h>
 
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <string>
+#include <vector>
 #include <string_view>
 
 #include "TestPk2Writer.h"
@@ -70,4 +74,53 @@ TEST_CASE("Pk2Archive rejects files that are not archives") {
     std::string error;
     CHECK_FALSE(archive.Open(path, error));
     CHECK_FALSE(archive.Open(sr::test::TempPath("does_not_exist.pk2"), error));
+}
+
+TEST_CASE("WritePk2Archive writes what Pk2Archive reads back, the same bytes every time") {
+    namespace fs = std::filesystem;
+    const fs::path folder = sr::test::TempPath("pack_source");
+    fs::remove_all(folder);
+    // Nested folders, 25 files in one folder (a second block), an empty file, a 5 MiB one, names in mixed case.
+    std::vector<sr::assets::Pk2Input> inputs;
+    const auto put = [&](const std::string& path, const std::string& bytes) {
+        const fs::path file = folder / fs::path(path).relative_path();
+        fs::create_directories(file.parent_path());
+        std::ofstream(file, std::ios::binary) << bytes;
+        inputs.push_back({path, file});
+    };
+    for (int i = 0; i < 25; ++i) put("res\\etc\\x_mas\\Tree" + std::to_string(i) + ".bsr", "tree " + std::to_string(i));
+    put("res\\etc\\empty.txt", "");
+    put("prim/mesh/Big.bms", std::string(5u << 20, 'b'));
+    put("reimagined\\events\\christmas\\decorations.txt", "168,97 1 2 3 0 res\\etc\\x_mas\\Tree0.bsr\n");
+
+    const fs::path out = sr::test::TempPath("written.pk2");
+    std::string error;
+    REQUIRE_MESSAGE(sr::assets::WritePk2Archive(inputs, out, error), error);
+    Pk2Archive archive;
+    REQUIRE_MESSAGE(archive.Open(out, error), error);
+    CHECK(archive.KeyVerifiedByHeader());
+    CHECK(archive.Files().size() == inputs.size());
+    CHECK(archive.FolderCount() == 8); // res, res\etc, res\etc\x_mas, prim, prim\mesh, reimagined, ...\events, ...\christmas
+    for (const auto& input : inputs) {
+        const auto* file = archive.Find(input.path);
+        REQUIRE_MESSAGE(file != nullptr, input.path);
+        std::ifstream in(input.file, std::ios::binary);
+        const std::string expected((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        CHECK(AsString(archive.Read(*file)) == expected);
+    }
+    CHECK(archive.Find("RES\\ETC\\X_MAS\\tree24.BSR") != nullptr); // found in any case
+    // The same files make the same bytes (an unchanged pack is never downloaded again).
+    const fs::path again = sr::test::TempPath("written_again.pk2");
+    REQUIRE(sr::assets::WritePk2Archive(inputs, again, error));
+    std::ifstream a(out, std::ios::binary), b(again, std::ios::binary);
+    const std::string first((std::istreambuf_iterator<char>(a)), std::istreambuf_iterator<char>());
+    const std::string second((std::istreambuf_iterator<char>(b)), std::istreambuf_iterator<char>());
+    CHECK(first == second);
+    // Refused: two files of one path in another case, a name over 80 characters.
+    std::vector<sr::assets::Pk2Input> twice = inputs;
+    twice.push_back({"RES\\etc\\EMPTY.TXT", inputs.front().file});
+    CHECK_FALSE(sr::assets::WritePk2Archive(twice, sr::test::TempPath("twice.pk2"), error));
+    std::vector<sr::assets::Pk2Input> longName{{std::string(81, 'n'), inputs.front().file}};
+    CHECK_FALSE(sr::assets::WritePk2Archive(longName, sr::test::TempPath("long.pk2"), error));
+    fs::remove_all(folder);
 }

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <filesystem>
 #include <string>
 #include <string_view>
 
@@ -14,5 +15,8 @@ namespace sr::core {
 // so CP949 names are not mangled; the same rule is applied to stored names and
 // queries, so lookups stay consistent either way.
 std::string NormalizeAssetPath(std::string_view path);
+
+// The folder of the running program's exe (empty when it cannot be found).
+std::filesystem::path ExecutableFolder();
 
 } // namespace sr::core

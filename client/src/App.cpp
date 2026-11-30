@@ -40,6 +40,7 @@
 #include "sr/core/Config.h"
 #include "sr/core/Jobs.h"
 #include "sr/core/Log.h"
+#include "sr/core/Path.h"
 #include "sr/core/Options.h"
 #include "sr/core/Profiler.h"
 #include "sr/core/Trace.h"
@@ -87,6 +88,20 @@ int Run(const core::Config& config) {
             core::LogError("{} (set --game or SR_GAME_DIR to the Silkroad 1.188 folder)", error);
             return 1;
         }
+    }
+    // Our content packs (ReiData.pk2, ReiMap.pk2, ...): beside the exe, where the launcher keeps them up to date, and in
+    // --content-dir DIR (a developer's freshly built packs); above the original archives, which are never changed.
+    {
+        std::vector<assets::MountedPack> packs;
+        std::vector<std::filesystem::path> folders{core::ExecutableFolder()};
+        if (config.Has("content-dir")) folders.emplace_back(config.GetString("content-dir"));
+        for (const auto& folder : folders) {
+            if (!folder.empty() && !assets::MountContentPacks(files, folder, packs, error)) {
+                core::LogError("content packs in {}: {} (the launcher's Repair fetches them again)", folder.string(), error);
+                return 1;
+            }
+        }
+        for (const assets::MountedPack& p : packs) core::LogInfo("content: {} (version {}, {} files)", p.name, p.version, p.files);
     }
     if (config.Has("override")) {
         files.Mount(std::make_unique<assets::DirectorySource>(config.GetString("override")),

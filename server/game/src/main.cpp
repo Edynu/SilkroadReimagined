@@ -634,6 +634,16 @@ int main(int argc, char** argv) {
         core::LogError("SroGame: game files: {}", error);
         return 1;
     }
+    // The content packs the clients have (content = DIR in the shard's settings, or --content DIR): what both sides must
+    // read alike (text tables, navigation) from the same files. None needed for decorations alone.
+    if (const std::string content = c.GetString("content", ""); !content.empty()) {
+        std::vector<assets::MountedPack> packs;
+        if (!assets::MountContentPacks(fs, content, packs, error)) {
+            core::LogError("SroGame: content packs in {}: {}", content, error);
+            return 1;
+        }
+        for (const assets::MountedPack& p : packs) core::LogInfo("SroGame: content: {} (version {}, {} files)", p.name, p.version, p.files);
+    }
     // The original's reference tables in the database, when it holds them: the
     // client's text tables rebuilt from them, mounted over the game files, so every table below is
     // the database's (the client's rows only).

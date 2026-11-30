@@ -58,4 +58,17 @@ private:
     bool keyVerifiedByHeader_ = false;
 };
 
+// Writing an archive of ours (the content packs: pk2tool pack) in the layout above, which Pk2Archive and the original's
+// tools read: every file under its path in the archive ('\' or '/' between folders, the case kept), each folder a
+// chain of blocks encrypted with the key, its entries "." and ".." first, then its folders and its files in name order,
+// every time zero: the same files always make the same bytes (an update downloads a pack only when a file in it changed).
+// Written to `out` through a temporary file beside it. False (with `error`) for a name longer than 80 characters, two
+// files of one path (any case), a file over 4 GiB or one that cannot be read.
+struct Pk2Input {
+    std::string path;           // in the archive
+    std::filesystem::path file; // its bytes, read while the archive is written
+};
+bool WritePk2Archive(std::span<const Pk2Input> files, const std::filesystem::path& out, std::string& error,
+                     std::string_view asciiKey = Pk2Archive::kDefaultKey);
+
 } // namespace sr::assets

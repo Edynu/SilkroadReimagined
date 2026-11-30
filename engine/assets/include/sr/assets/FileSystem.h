@@ -104,6 +104,7 @@ private:
 class FileSystem {
 public:
     static constexpr int kGamePriority = 0;
+    static constexpr int kContentPriority = 50; // our content packs (MountContentPacks): above the originals
     static constexpr int kOverridePriority = 100;
 
     void Mount(std::unique_ptr<IFileSource> source, int priority = kGamePriority);
@@ -141,5 +142,17 @@ private:
 // Mounts Media, Map, Data, Music and Particles from a Silkroad client folder,
 // in that order (the order the original client opens them).
 bool MountGameArchives(FileSystem& fs, const std::filesystem::path& gameDir, std::string& error);
+
+// Our content packs: every Rei*.pk2 in `folder` (ReiData.pk2, ReiMap.pk2, ...: files of ours, at the original's paths or
+// paths of their own, shipped by the launcher's updates; the original archives are never changed), above the original
+// archives (kContentPriority). Where two packs hold one path, the later name wins (ReiData_Patch.pk2 over ReiData.pk2).
+// Each pack's name, version (the text of its reimagined\version.txt; "-" without one) and files in `mounted`. A folder
+// without packs is no error; a pack that does not open is (a broken update: none of them is mounted then).
+struct MountedPack {
+    std::string name;
+    std::string version;
+    std::size_t files = 0;
+};
+bool MountContentPacks(FileSystem& fs, const std::filesystem::path& folder, std::vector<MountedPack>& mounted, std::string& error);
 
 } // namespace sr::assets

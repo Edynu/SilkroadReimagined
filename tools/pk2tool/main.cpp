@@ -10,12 +10,16 @@
 //                                                each feature (life, view, render, controller, program command, node flag)
 //                                                with the effects and the skills that use it, and the files not decoded
 //   pk2tool ban-pose <Data.pk2> <a.ban> [b.ban]  a clip's keys: how far each is from its first key (and b's first), degrees
+//   pk2tool pack     <folder> <out.pk2>          an archive of ours (the content packs, ReiData.pk2, ...): every file under
+//                                                the folder at its path below it, read back and checked
 
 #include <cmath>
 #include <cstdlib>
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <map>
 #include <set>
@@ -49,7 +53,8 @@ int Usage() {
                "  pk2tool mount    <game-folder>\n"
                "  pk2tool efp      <Particles.pk2> <path>\n"
                "  pk2tool efp-census <game-folder> [out.tsv]\n"
-               "  pk2tool ban-pose <Data.pk2> <a.ban> [b.ban]\n",
+               "  pk2tool ban-pose <Data.pk2> <a.ban> [b.ban]\n"
+               "  pk2tool pack     <folder> <out.pk2>\n",
                stderr);
     return 2;
 }
@@ -65,6 +70,52 @@ bool OpenArchive(sr::assets::Pk2Archive& archive, const char* path, double* ms =
         *ms = MsSince(start);
     }
     return true;
+}
+
+// Every file under `folder` into a new archive at `out`, then the archive read back and each file compared.
+int Pack(const char* folder, const char* out) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path root = fs::absolute(folder, ec);
+    if (ec || !fs::is_directory(root, ec)) {
+        std::fprintf(stderr, "error: %s is not a folder\n", folder);
+        return 1;
+    }
+    std::vector<sr::assets::Pk2Input> inputs;
+    for (auto it = fs::recursive_directory_iterator(root, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+        if (!it->is_regular_file(ec)) continue;
+        std::string path = fs::relative(it->path(), root, ec).string();
+        std::replace(path.begin(), path.end(), '/', '\\');
+        inputs.push_back({path, it->path()});
+    }
+    if (ec) {
+        std::fprintf(stderr, "error: %s: %s\n", folder, ec.message().c_str());
+        return 1;
+    }
+    std::string error;
+    const auto start = Clock::now();
+    if (!sr::assets::WritePk2Archive(inputs, out, error)) {
+        std::fprintf(stderr, "error: %s\n", error.c_str());
+        return 1;
+    }
+    // Read back: every file there, byte for byte.
+    sr::assets::Pk2Archive archive;
+    if (!OpenArchive(archive, out)) return 1;
+    std::uint64_t bytes = 0;
+    for (const auto& input : inputs) {
+        const auto* file = archive.Find(input.path);
+        std::ifstream in(input.file, std::ios::binary);
+        std::vector<char> data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        const auto stored = file != nullptr ? archive.Read(*file) : std::span<const std::byte>();
+        if (file == nullptr || stored.size() != data.size() || (!data.empty() && std::memcmp(stored.data(), data.data(), data.size()) != 0)) {
+            std::fprintf(stderr, "error: %s did not read back as written\n", input.path.c_str());
+            return 1;
+        }
+        bytes += data.size();
+    }
+    std::printf("packed %zu files in %zu folders (%.1f MiB) into %s in %.0f ms; read back: identical\n", archive.Files().size(),
+                archive.FolderCount(), double(bytes) / (1024.0 * 1024.0), out, MsSince(start));
+    return 0;
 }
 
 int Info(const char* path) {
@@ -415,6 +466,9 @@ int main(int argc, char** argv) {
     const std::string_view command = argv[1];
     if (command == "info") {
         return Info(argv[2]);
+    }
+    if (command == "pack" && argc == 4) {
+        return Pack(argv[2], argv[3]);
     }
     if (command == "list") {
         return List(argv[2], argc > 3 ? argv[3] : "");

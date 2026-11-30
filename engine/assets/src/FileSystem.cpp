@@ -1,6 +1,7 @@
 #include "sr/assets/FileSystem.h"
 
 #include <algorithm>
+#include <cctype>
 #include <fstream>
 #include <utility>
 
@@ -242,6 +243,44 @@ std::optional<FileData> FileSystem::Read(std::string_view path) const {
         }
     }
     return std::nullopt;
+}
+
+bool MountContentPacks(FileSystem& fs, const std::filesystem::path& folder, std::vector<MountedPack>& mounted, std::string& error) {
+    namespace sfs = std::filesystem;
+    std::error_code ec;
+    if (!sfs::is_directory(folder, ec)) return true;
+    std::vector<sfs::path> packs;
+    for (const auto& entry : sfs::directory_iterator(folder, ec)) {
+        if (!entry.is_regular_file(ec)) continue;
+        const std::string name = entry.path().filename().string();
+        std::string lower = name;
+        for (char& ch : lower) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        if (lower.size() > 7 && lower.starts_with("rei") && lower.ends_with(".pk2")) packs.push_back(entry.path());
+    }
+    // Opened all before any is mounted (one that fails mounts none); the later name tried first.
+    std::sort(packs.begin(), packs.end(), [](const sfs::path& a, const sfs::path& b) { return a.filename().string() > b.filename().string(); });
+    std::vector<Pk2Archive> archives(packs.size());
+    std::vector<MountedPack> found;
+    for (std::size_t i = 0; i < packs.size(); ++i) {
+        if (!archives[i].Open(packs[i], error)) {
+            error = packs[i].filename().string() + ": " + error;
+            return false;
+        }
+        MountedPack m;
+        m.name = packs[i].filename().string();
+        m.files = archives[i].Files().size();
+        m.version = "-";
+        if (const Pk2Archive::File* v = archives[i].Find("reimagined\\version.txt")) {
+            const auto bytes = archives[i].Read(*v);
+            std::string text(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+            while (!text.empty() && (text.back() == '\n' || text.back() == '\r' || text.back() == ' ')) text.pop_back();
+            if (!text.empty()) m.version = text.substr(0, 64);
+        }
+        found.push_back(std::move(m));
+    }
+    for (auto& archive : archives) fs.Mount(std::make_unique<Pk2Source>(std::move(archive)), FileSystem::kContentPriority);
+    mounted.insert(mounted.end(), found.begin(), found.end());
+    return true;
 }
 
 bool MountGameArchives(FileSystem& fs, const std::filesystem::path& gameDir, std::string& error) {
