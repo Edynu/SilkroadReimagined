@@ -55,6 +55,22 @@ public:
         video_ = video;
         if (assets_ != nullptr) assets_->SetMipSkip(2 - std::clamp(video.current()[9], 0, 2));
     }
+    // The sun shadows' look (ours, the Modern rows; Frame.hlsli FrameShadow). Before the first frame.
+    struct ShadowLook {
+        // The soft shadows' sun (High and Ultra): the tangent of its apparent width, the real sun's 0.53 degrees (at three times
+        // that a character's own body smeared its self-shadow). 0: off. They cost about 2 ms a frame in a 2,000-walker crowd,
+        // paid for every overdrawn pixel until the scene is shaded once a pixel; worth it (the user, 2026-11-30).
+        float sun = 0.0093f;
+        float widest = 10.0f;         // the widest penumbra, world units
+        // A caster this high (world units) and higher shadows this much lighter (the sky's light reaching under it). Each
+        // atlas by its own casters' height, the darker of the two kept: a character's dark shadow shows inside a roof's
+        // lighter one (mixed into one height, it was lost there; the user, 2026-11-30).
+        float lightenHeight = 400.0f;
+        float lightenAmount = 0.45f;
+        float terminatorLow = -0.15f; // N.L where a surface is wholly in its own shadow
+        float terminatorHigh = 0.25f; // and where that starts
+    };
+    void SetShadowLook(const ShadowLook& look) { shadowLook_ = look; }
     // Inside the swapchain pass.
     void Composite(rhi::CommandList& cmd);
     // The overlay's colour (0 when it has nothing), and its composite (blended, inside the swapchain
@@ -182,8 +198,11 @@ private:
     gfx::WorldPass::Lists shadowLists_;
     gfx::WorldPass staticShadowPass_;  // the static casters, when a cascade's view moved
     gfx::WorldPass::Lists staticShadowLists_;
-    rhi::TextureHandle staticAtlas_;   // the static casters' shadows, kept between frames
-    rhi::TextureHandle shadowAtlas_;
+    // Two atlases of the same layout, both read by the shaders (the nearer occluder of the two): the static casters'
+    // shadows, kept between frames, and what moves (the characters and the near cascades' swaying plants), cleared and
+    // drawn every frame.
+    rhi::TextureHandle staticAtlas_;
+    rhi::TextureHandle movingAtlas_;
     std::uint32_t shadowSize_ = 0;
     gfx::ShadowCascades shadows_;      // count 0: none this frame (atlas: what the atlas holds)
     gfx::ShadowCascades drawnShadows_; // each cascade as last drawn into the atlas
@@ -198,6 +217,7 @@ private:
     glm::vec3 shadowLight_{0, 1, 0};   // towards the light
     float shadowStrength_ = 0.0f;
     int shadowFilter_ = 0;
+    ShadowLook shadowLook_;
     // Terrain: the regions drawn this frame (kept alive while recording).
     gfx::TerrainPass terrainPass_;
     gfx::AssetId shadowTexture_; // skybox\shadowsphere.ddj, held while the renderer lives

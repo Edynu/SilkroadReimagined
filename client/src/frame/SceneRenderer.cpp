@@ -222,7 +222,7 @@ void SceneRenderer::Shutdown() {
         device_->DestroyPipeline(audioReadPipeline_);
         audioReady_ = false;
     }
-    device_->DestroyTexture(shadowAtlas_);
+    device_->DestroyTexture(movingAtlas_);
     device_->DestroyTexture(staticAtlas_);
     device_->DestroyPipeline(blitOver_);
     device_->DestroyTexture(overlayColor_);
@@ -475,7 +475,7 @@ gfx::RenderGraph::Resource SceneRenderer::AddPasses(gfx::RenderGraph& graph, con
     shadows_ = {};
     if (const int quality = std::clamp(video_.sunShadows, 0, 4); quality > 0 && view.sky.active) PrepareShadows(view, quality);
     if (shadows_.count == 0) drawnShadows_.count = 0; // the atlas is stale when they come back
-    gfx::RenderGraph::Resource shadowAtlas = 0;
+    gfx::RenderGraph::Resource shadowAtlas = 0, staticAtlas = 0; // the moving atlas, the cached one
     if (shadows_.count > 0) {
         // Each cascade drawn this frame: its view, the specks it leaves out (parts under a few of its
         // texels across, by the casters row) and whether characters cast into it.
@@ -518,8 +518,8 @@ gfx::RenderGraph::Resource SceneRenderer::AddPasses(gfx::RenderGraph& graph, con
             shadowPass_.AddSkinning(graph, shadowLists_, worldInstances, meshes, geometry, palettes, view.worldPalettes, assets_->Geometry(),
                                     world_, assets_->Meshes());
         }
-        shadowAtlas = graph.ImportTexture(shadowAtlas_, "sun shadows");
-        const auto staticAtlas = graph.ImportTexture(staticAtlas_, "sun shadows (static)");
+        shadowAtlas = graph.ImportTexture(movingAtlas_, "sun shadows (moving)");
+        staticAtlas = graph.ImportTexture(staticAtlas_, "sun shadows (static)");
         graph.AddPass("sun shadows", gfx::PassKind::Graphics,
                       [&](gfx::RenderGraph::Builder& b) {
                           b.Write(staticAtlas, gfx::Use::DepthWrite);
@@ -692,7 +692,7 @@ gfx::RenderGraph::Resource SceneRenderer::AddPasses(gfx::RenderGraph& graph, con
                           .Read(geometry, gfx::Use::FragmentRead)
                           .Read(geometry, gfx::Use::IndexRead)
                           .Write(color, gfx::Use::ColorWrite);
-                      if (shadowAtlas != 0) b.Read(shadowAtlas, gfx::Use::Sampled);
+                      if (shadowAtlas != 0) b.Read(shadowAtlas, gfx::Use::Sampled).Read(staticAtlas, gfx::Use::Sampled);
                   },
                   [this, &view, &camera](rhi::CommandList& cmd, const gfx::RenderGraph&) { Draw(cmd, view, camera); });
 
@@ -978,20 +978,20 @@ void SceneRenderer::PrepareShadows(const SceneView& view, int quality) {
     static constexpr std::uint32_t kAtlas[5] = {0, 2048, 4096, 8192, 8192};
     const std::uint32_t size = kAtlas[quality];
     if (size != shadowSize_) {
-        device_->DestroyTexture(shadowAtlas_);
+        device_->DestroyTexture(movingAtlas_);
         device_->DestroyTexture(staticAtlas_);
         rhi::TextureDesc desc;
         desc.width = desc.height = size;
         desc.format = rhi::Format::D32Float;
         desc.usage = rhi::TextureUsage::ShadowMap;
         desc.debugName = "sun shadows";
-        shadowAtlas_ = device_->CreateTexture(desc);
+        movingAtlas_ = device_->CreateTexture(desc);
         desc.debugName = "sun shadows (static)";
         staticAtlas_ = device_->CreateTexture(desc);
-        shadowSize_ = shadowAtlas_ && staticAtlas_ ? size : 0;
+        shadowSize_ = movingAtlas_ && staticAtlas_ ? size : 0;
         drawnShadows_.count = 0; // the new static atlas holds nothing yet
     }
-    if (!shadowAtlas_ || !staticAtlas_) return;
+    if (!movingAtlas_ || !staticAtlas_) return;
     // Snapped in steps of an eighth of each cascade: the cached static shadows last while the
     // camera moves inside a step.
     const float logarithmic = quality >= 4 ? 0.88f : 0.75f;
@@ -1017,10 +1017,12 @@ void SceneRenderer::PrepareShadows(const SceneView& view, int quality) {
             drawnShadows_.viewProj[std::size_t(i)] = fresh.viewProj[std::size_t(i)];
             drawnShadows_.atlas[std::size_t(i)] = fresh.atlas[std::size_t(i)];
             drawnShadows_.texels[i] = fresh.texels[i];
+            drawnShadows_.ranges[i] = fresh.ranges[i];
         }
         // What the atlas holds for this cascade (drawn now or before).
         shadows_.atlas[std::size_t(i)] = drawnShadows_.atlas[std::size_t(i)];
         shadows_.texels[i] = drawnShadows_.texels[i];
+        shadows_.ranges[i] = drawnShadows_.ranges[i];
     }
     drawnShadows_.count = fresh.count;
     drawnSize_ = size;
@@ -1053,11 +1055,12 @@ void SceneRenderer::DrawShadows(rhi::CommandList& cmd, const SceneView& view) {
         }
         cmd.EndPass();
     }
-    // The live atlas: the cached one copied, then the characters.
+    // The moving atlas: cleared (nothing in the cascades it does not hold), then the characters and the near cascades'
+    // swaying plants. The shaders read both atlases (nothing is copied: the whole cached atlas copied into this one every
+    // frame cost more than the whole scene on a flight over the map).
     rhi::RenderPassDesc pass;
-    pass.depth = shadowAtlas_; // cleared to 1
+    pass.depth = movingAtlas_; // cleared to 1
     cmd.BeginRenderPass(pass);
-    modernPass_.CopyDepth(cmd, staticAtlas_);
     const int liveCount = std::min(shadowCharacterCascades_, shadows_.count);
     for (int i = 0; i < liveCount; ++i) {
         square(cmd, i);
@@ -1336,8 +1339,16 @@ std::uint64_t SceneRenderer::FrameConstants(const SceneView& view, bool shadows,
         for (int i = 0; i < 4; ++i) constants.shadowAtlas[i] = shadows_.atlas[std::size_t(i)];
         constants.shadowSplits = shadows_.splits;
         constants.shadowTexels = shadows_.texels;
-        constants.shadowParams = glm::vec4(float(shadows_.count), float(device_->BindlessIndex(shadowAtlas_)), shadowStrength_, float(shadowFilter_));
+        constants.shadowParams = glm::vec4(float(shadows_.count), float(device_->BindlessIndex(staticAtlas_)), shadowStrength_, float(shadowFilter_));
         constants.shadowLight = glm::vec4(shadowLight_, 1.0f);
+        // The moving atlas and the cascades it holds; the contact-hardening soft shadows at High and Ultra (filter 2, 3).
+        const ShadowLook& look = shadowLook_;
+        const bool soft = shadowFilter_ >= 2 && look.sun > 0.0f;
+        constants.shadowMoving = glm::vec4(float(device_->BindlessIndex(movingAtlas_)), float(std::min(shadowCharacterCascades_, shadows_.count)),
+                                           soft ? look.sun : 0.0f, std::max(look.widest, 0.0f));
+        constants.shadowRanges = shadows_.ranges;
+        constants.shadowSoft = glm::vec4(look.lightenHeight, std::clamp(look.lightenAmount, 0.0f, 1.0f), look.terminatorLow,
+                                         std::max(look.terminatorHigh, look.terminatorLow + 0.01f));
     }
     // The Modern rows the world shaders read (not the overlay's own camera: its characters keep
     // the original's light).

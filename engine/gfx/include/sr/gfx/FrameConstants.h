@@ -98,8 +98,17 @@ struct FrameConstants {
     // 768, 784: the camera's right and up (the original's camera-space normal, which picks the sphere map's texel).
     glm::vec4 cameraRight{1.0f, 0.0f, 0.0f, 0.0f};
     glm::vec4 cameraUp{0.0f, 1.0f, 0.0f, 0.0f};
+    // 800: the sun's shadows, more (Frame.hlsli FrameShadow): x the moving atlas (bindless; the characters and the near
+    // cascades' swaying plants, drawn every frame), y the cascades it holds, z the soft shadows' sun size (the tangent of
+    // its apparent width; 0: none), w their widest penumbra (world units).
+    glm::vec4 shadowMoving{0.0f};
+    // 816: the world depth of cascade i's depth range (its depth 0..1 along the light).
+    glm::vec4 shadowRanges{0.0f};
+    // 832: x, y: a caster this high (world units, and higher) lightens its shadow by this much (0..1); z, w: the
+    // terminator's fade, the N.L where a surface is wholly in its own shadow and where that starts.
+    glm::vec4 shadowSoft{0.0f};
 };
-static_assert(sizeof(FrameConstants) == 800);
+static_assert(sizeof(FrameConstants) == 848);
 
 FrameConstants MakeFrameConstants(const glm::mat4& viewProj, const glm::vec3& camera, const SceneLighting& lighting, double seconds,
                                   std::size_t pointLights = 0);

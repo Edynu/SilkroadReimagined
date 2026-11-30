@@ -56,7 +56,6 @@ sr_add_shader(sr_gfx SOURCE shaders/Flare.hlsl ENTRY VSFlare PROFILE vs_6_0 NAME
 sr_add_shader(sr_gfx SOURCE shaders/Flare.hlsl ENTRY PSFlare PROFILE ps_6_0 NAME kPostFlarePixelShader)
 sr_add_shader(sr_gfx SOURCE shaders/Modern.hlsl ENTRY VSMain PROFILE vs_6_0 NAME kModernVertexShader)
 sr_add_shader(sr_gfx SOURCE shaders/Modern.hlsl ENTRY PSMain PROFILE ps_6_0 NAME kModernPixelShader)
-sr_add_shader(sr_gfx SOURCE shaders/Modern.hlsl ENTRY PSDepthCopy PROFILE ps_6_0 NAME kDepthCopyPixelShader)
 sr_add_shader(sr_gfx SOURCE shaders/GameUi.hlsl ENTRY VSMain PROFILE vs_6_0 NAME kGameUiVertexShader)
 sr_add_shader(sr_gfx SOURCE shaders/GameUi.hlsl ENTRY PSMain PROFILE ps_6_0 NAME kGameUiPixelShader)
 sr_add_shader(sr_gfx SOURCE shaders/Effect.hlsl ENTRY VSSprite PROFILE vs_6_0 NAME kEffectSpriteVertexShader)

@@ -179,7 +179,7 @@ float4 PSMain(VSOutput input) : SV_Target {
     }
     // The sun's shadows (G1): what the lightmap does not already darken, darkened by 45 %.
     if (FrameValue(pc.frame, kFrameShadowParams).x > 0.5) {
-        color *= lerp(0.55, 1.0, FrameShadow(pc.frame, input.world, normalize(input.normal), input.viewDepth));
+        color *= lerp(0.55, 1.0, FrameShadow(pc.frame, input.world, normalize(input.normal), input.viewDepth, input.position.xy, 0.0));
     }
     color = FrameTerrainFog(pc.frame, color, input.viewDepth);
 
@@ -437,7 +437,7 @@ float4 ModernIce(WaterModernOutput input, float depth) {
     const float3 n = normalize(float3(-swell.x * 0.06 * scale, 1.0, -swell.y * 0.06 * scale));
     const float4 sun = FrameValue(pc.frame, kFrameSun);
     const float3 sunColour = FrameValue(pc.frame, kFrameSunColour).rgb;
-    const float shadow = FrameShadow(pc.frame, input.world, float3(0, 1, 0), input.viewDepth);
+    const float shadow = FrameShadow(pc.frame, input.world, float3(0, 1, 0), input.viewDepth, input.position.xy, 0.0);
     const float3 r = reflect(-toEye, n);
     const float4 zenith = FrameValue(pc.frame, kFrameSkyZenith);
     const float3 horizonSky = zenith.w > 0.5 ? FrameValue(pc.frame, kFrameSkyHorizon).rgb : FrameValue(pc.frame, kFrameFogColor).rgb;
@@ -501,7 +501,7 @@ float4 PSWaterModern(WaterModernOutput input) : SV_Target {
     // The light: the sun (and its shadow), the sky.
     const float4 sun = FrameValue(pc.frame, kFrameSun);
     const float3 sunColour = FrameValue(pc.frame, kFrameSunColour).rgb;
-    const float shadow = FrameShadow(pc.frame, input.world, float3(0, 1, 0), input.viewDepth);
+    const float shadow = FrameShadow(pc.frame, input.world, float3(0, 1, 0), input.viewDepth, input.position.xy, 0.0);
     const float3 r = reflect(-toEye, n);
     const float4 zenith = FrameValue(pc.frame, kFrameSkyZenith);
     const float3 horizonSky = zenith.w > 0.5 ? FrameValue(pc.frame, kFrameSkyHorizon).rgb : FrameValue(pc.frame, kFrameFogColor).rgb;

@@ -274,8 +274,3 @@ float4 PSMain(VSOutput input) : SV_Target {
     }
     return float4(Final(uv), 1);
 }
-
-// A depth texture copied into the depth target (the static shadows into the live atlas).
-float PSDepthCopy(VSOutput input) : SV_Depth {
-    return gTextures[NonUniformResourceIndex(TextureAt(0))].SampleLevel(gSamplers[3], input.uv, 0).r;
-}

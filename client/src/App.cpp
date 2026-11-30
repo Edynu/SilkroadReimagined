@@ -292,6 +292,24 @@ int Run(const core::Config& config) {
     }
     // What is reserved before play (the shadow atlases, the Modern steps' targets and the probes come with their first frame).
     core::LogInfo("{}", sceneRenderer.MemorySummary());
+    // --shadow-look sun,widest,height,amount,low,high: the sun shadows' look, for tuning (SceneRenderer::ShadowLook; a value
+    // left empty keeps its default).
+    if (const std::string look = config.GetString("shadow-look", ""); !look.empty()) {
+        SceneRenderer::ShadowLook shadowLook;
+        float* fields[] = {&shadowLook.sun, &shadowLook.widest, &shadowLook.lightenHeight, &shadowLook.lightenAmount, &shadowLook.terminatorLow,
+                           &shadowLook.terminatorHigh};
+        std::size_t field = 0;
+        for (std::string_view rest = look; field < std::size(fields); ++field) {
+            const std::size_t comma = rest.find(',');
+            const std::string value(rest.substr(0, comma));
+            if (!value.empty()) *fields[field] = std::strtof(value.c_str(), nullptr);
+            if (comma == std::string_view::npos) break;
+            rest = rest.substr(comma + 1);
+        }
+        sceneRenderer.SetShadowLook(shadowLook);
+        core::LogInfo("shadow look: sun {}, widest {}, lighten {} at {}, terminator {} .. {}", shadowLook.sun, shadowLook.widest, shadowLook.lightenAmount,
+                      shadowLook.lightenHeight, shadowLook.terminatorLow, shadowLook.terminatorHigh);
+    }
 
     gfx::UiPass uiPass; // the game UI (C3h)
     if (!uiPass.Init(*device, error)) {

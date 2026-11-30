@@ -32,24 +32,85 @@ static const uint kFrameMetal = 736;          // the metal sheen: x spheremap_gr
 static const uint kFrameMetalColour = 752;    // its colour (the environment's diffuse)
 static const uint kFrameCameraRight = 768;    // the camera's right
 static const uint kFrameCameraUp = 784;       // and up
-static const uint kFramePointLights = 800;    // position, diffuse, ambient, attenuation (a0, a1, a2)
+static const uint kFrameShadowMoving = 800;   // x the moving atlas (bindless; 0 none), y the cascades it holds, z the soft shadows' sun size (0 none), w their widest penumbra
+static const uint kFrameShadowRanges = 816;   // world depth of cascade i's depth range (0..1 along the light)
+static const uint kFrameShadowSoft = 832;     // x, y: a caster this high lightens its shadow this much; z, w: the terminator's fade (N.L)
+static const uint kFramePointLights = 848;    // position, diffuse, ambient, attenuation (a0, a1, a2)
 
 float4 FrameValue(uint64_t frame, uint offset) { return vk::RawBufferLoad<float4>(frame + offset, 16); }
 
-// A gather's depth tests (1 lit): x the left bottom texel, y the right bottom, z the right top, w the
-// left top.
-float4 ShadowTests(Texture2D map, float2 uv, float depth) {
-    const float4 d = map.GatherRed(gSamplers[3], uv);
-    return float4(depth <= d.x, depth <= d.y, depth <= d.z, depth <= d.w);
+// A gather's four depth tests at `depth` (1 lit): x the left bottom texel, y the right bottom, z the right top, w the left top.
+float4 ShadowTests(float4 d, float depth) { return float4(depth <= d.x, depth <= d.y, depth <= d.z, depth <= d.w); }
+
+// One bilinear test in `map` at `uv`: the four texels around it weighted by where it lies among them (an edge is a
+// gradient, not a staircase of texels).
+float ShadowBilinear(Texture2D map, float2 uv, float depth, float2 size, float2 lo, float2 hi) {
+    const float2 position = uv * size - 0.5;
+    const float2 base = floor(position), f = position - base;
+    const float4 t = ShadowTests(map.GatherRed(gSamplers[3], clamp((base + 1.0) / size, lo, hi)), depth);
+    return lerp(lerp(t.w, t.z, f.x), lerp(t.x, t.y, f.x), f.y);
 }
 
-// The sun's shadow at `world` (1 lit, 0 in shadow) from the cascaded maps (G1): the cascade by view
-// depth, the point pushed out along the normal by a texel and a half; faded out over the last
-// tenth of the reach. Each texel's test is weighted by where the point lies among the texels, so
-// an edge is a gradient, not a staircase of texels: one gather, bilinear (Low, and the far
-// cascades at Medium and High), or four, a tent three texels wide (the near two at Medium and High,
-// all of them at Ultra). Needs gTextures and gSamplers declared before this file.
-float FrameShadow(uint64_t frame, float3 world, float3 n, float viewDepth) {
+// Interleaved gradient noise (0..1) at a pixel: turns the soft shadow's taps from pixel to pixel, a fine grain rather
+// than bands.
+float ShadowNoise(float2 pixel) { return frac(52.9829189 * frac(dot(pixel, float2(0.06711056, 0.00583715)))); }
+
+// One atlas's look at the point: its filtered test (`lit`, 1 lit) and the blockers it found (count, summed depth).
+struct ShadowPart {
+    float lit;
+    float blockers;
+    float depth;
+};
+
+// A gather's depths `d` into `part`: its tests weighted by `weights` (the texels' shares of the filter), its blockers.
+void ShadowAdd(inout ShadowPart part, float4 d, float depth, float4 weights) {
+    const float4 t = ShadowTests(d, depth);
+    part.lit += dot(t, weights);
+    part.blockers += dot(1.0 - t, 1.0);
+    part.depth += dot(1.0 - t, d);
+}
+
+// How dark one atlas makes the point (0 lit .. 1): its test, or with the soft shadows (`sun` > 0) a disc of taps as wide
+// as the penumbra its casters' height makes (the tent's test below a few texels of it); lighter the higher they stand
+// (`soft`.xy: the sky's light reaching under what stands high).
+float ShadowDark(Texture2D map, ShadowPart part, float3 uvz, float range, float texelWorld, float2 size, float2 lo, float2 hi, float sun,
+                 float widest, float turn, float4 soft) {
+    if (part.blockers < 0.5) return 0.0;
+    const float above = max(uvz.z - part.depth / part.blockers, 0.0) * range; // world units along the light
+    float dark = 1.0 - part.lit;
+    if (sun > 0.0) {
+        const float penumbra = min(above * sun, widest);
+        const float wide = penumbra / texelWorld; // in texels
+        if (wide > 3.0) {
+            const float radiusUv = 0.5 * wide / size.x;
+            float disc = 0.0;
+            [loop] for (uint s = 0; s < 16; ++s) {
+                const float r = sqrt((float(s) + 0.5) / 16.0), a = float(s) * 2.3999632 + turn; // the golden angle
+                disc += ShadowBilinear(map, uvz.xy + float2(cos(a), sin(a)) * (r * radiusUv), uvz.z, size, lo, hi);
+            }
+            dark = lerp(1.0 - part.lit, 1.0 - disc / 16.0, smoothstep(3.0, 6.0, wide));
+        }
+    }
+    return dark * (1.0 - soft.y * saturate(above / max(soft.x, 1.0)));
+}
+
+// The sun's shadow at `world` (1 lit, 0 in shadow) from the cascaded maps (G1): the cascade by view depth, the point
+// pushed out along the normal by a texel and a half; faded out over the last tenth of the reach. Needs gTextures and
+// gSamplers declared before this file.
+// - Two atlases of the same layout: the cached one (the map's objects, drawn again only when a cascade's view moves)
+//   and the moving one (the characters and the near cascades' swaying plants, every frame, kFrameShadowMoving.xy). Each
+//   is filtered and lightened by its own casters' height, and the darker of the two kept: a character's dark shadow
+//   shows inside a roof's lighter one (mixed into one height, it was lost there).
+// - Its own facing: turned away from the light a surface is in its own shadow, faded in over a range of N.L
+//   (kFrameShadowSoft.zw) rather than switched at 90 degrees (the switch drew hard blobs on cliffs whose normals wobble
+//   about it and a line across domes); `wrap` moves the range down for light that wraps past 90 degrees (the Modern
+//   characters'), so the shadow starts where their wrapped light ends. Not lightened: it is the surface's own.
+// - The filters: bilinear (one gather a map: Low, and the far cascades at Medium and High), a tent three texels wide
+//   (four: the near two at Medium and High, all of them at Ultra), and with kFrameShadowMoving.z the contact-hardening
+//   soft shadow: a search finds how far above the point the casters stand, the penumbra is that height times the sun's
+//   size (at most kFrameShadowMoving.w), a disc of taps turned by `pixel`'s noise where it is wide.
+// - The higher a shadow's casters, the lighter it is (kFrameShadowSoft.xy), from the blockers its filter found.
+float FrameShadow(uint64_t frame, float3 world, float3 n, float viewDepth, float2 pixel, float wrap) {
     const float4 params = FrameValue(frame, kFrameShadowParams);
     const uint count = uint(params.x);
     if (count == 0) return 1.0;
@@ -60,44 +121,67 @@ float FrameShadow(uint64_t frame, float3 world, float3 n, float viewDepth) {
     }
     const float reach = splits[count - 1];
     if (viewDepth >= reach) return 1.0;
-    const float fade = saturate((reach - viewDepth) / (reach * 0.1));
-    // Turned away from the light: in its own shadow, no lookup.
-    if (dot(n, FrameValue(frame, kFrameShadowLight).xyz) < -0.02) return lerp(1.0, 1.0 - params.z, fade);
-    const float3 p = world + n * FrameValue(frame, kFrameShadowTexels)[c] * 1.5;
+    const float strength = params.z * saturate((reach - viewDepth) / (reach * 0.1));
+    const float4 soft = FrameValue(frame, kFrameShadowSoft);
+    const float facing = smoothstep(soft.z - wrap, soft.w - wrap, dot(n, FrameValue(frame, kFrameShadowLight).xyz));
+    if (facing <= 0.0) return 1.0 - strength; // wholly turned away: no lookup
+    const float texelWorld = FrameValue(frame, kFrameShadowTexels)[c];
+    const float3 p = world + n * texelWorld * 1.5;
     const uint m = kFrameShadowAtlas + c * 64;
     const float4x4 atlas = float4x4(FrameValue(frame, m), FrameValue(frame, m + 16), FrameValue(frame, m + 32), FrameValue(frame, m + 48));
     const float4 at = mul(float4(p, 1.0), atlas); // GLM column-major: mul(v, m)
     const float3 uvz = at.xyz / at.w;
-    const Texture2D map = gTextures[NonUniformResourceIndex(uint(params.y))];
+    const float4 moving = FrameValue(frame, kFrameShadowMoving);
+    const bool both = moving.x > 0.5 && c < uint(moving.y);
+    const Texture2D cachedMap = gTextures[NonUniformResourceIndex(uint(params.y))];
+    const Texture2D movingMap = gTextures[NonUniformResourceIndex(both ? uint(moving.x) : uint(params.y))];
     uint width, height;
-    map.GetDimensions(width, height);
-    const float2 texel = 1.0 / float2(width, height);
+    cachedMap.GetDimensions(width, height);
+    const float2 size = float2(width, height), texel = 1.0 / size;
     // Each cascade's square: the gathers stay inside it.
     const float2 square = float2(c % 2, c / 2) * 0.5;
     const float2 lo = square + texel * 1.5, hi = square + 0.5 - texel * 1.5;
-    // Where the point lies among the texels: `base` the texel centre left of and above it, `f` how
-    // far toward the next.
-    const float2 position = uvz.xy * float2(width, height) - 0.5;
+    // Where the point lies among the texels: `base` the texel centre left of and above it, `f` how far toward the next.
+    const float2 position = uvz.xy * size - 0.5;
     const float2 base = floor(position), f = position - base;
-    float lit;
-    if (params.w < 0.5 || (c >= 2 && params.w < 2.5)) {
+    ShadowPart cached = (ShadowPart)0, mover = (ShadowPart)0;
+    const bool tent = !(params.w < 0.5 || (c >= 2 && params.w < 2.5));
+    if (!tent) {
         // Bilinear: the four texels around it (one gather between base and base + 1).
-        const float4 t = ShadowTests(map, clamp((base + 1.0) * texel, lo, hi), uvz.z);
-        lit = lerp(lerp(t.w, t.z, f.x), lerp(t.x, t.y, f.x), f.y);
+        const float4 weights = float4((1.0 - f.x) * f.y, f.x * f.y, f.x * (1.0 - f.y), (1.0 - f.x) * (1.0 - f.y));
+        const float2 uv = clamp((base + 1.0) * texel, lo, hi);
+        ShadowAdd(cached, cachedMap.GatherRed(gSamplers[3], uv), uvz.z, weights);
+        if (both) ShadowAdd(mover, movingMap.GatherRed(gSamplers[3], uv), uvz.z, weights);
     } else {
-        // A tent over the 4 x 4 texels base - 1 .. base + 2: columns (and rows) weighted 1 - f, 1,
-        // 1, f; four gathers of 2 x 2 (sums to 9).
-        lit = 0.0;
+        // A tent over the 4 x 4 texels base - 1 .. base + 2: columns (and rows) weighted 1 - f, 1, 1, f; four gathers of
+        // 2 x 2 (sums to 9).
         [unroll] for (uint k = 0; k < 4; ++k) {
             const float2 block = float2(k & 1, k >> 1); // 0: texels -1 and 0; 1: texels 1 and 2
-            const float4 t = ShadowTests(map, clamp((base + block * 2.0) * texel, lo, hi), uvz.z);
             const float left = block.x > 0.5 ? 1.0 : 1.0 - f.x, right = block.x > 0.5 ? f.x : 1.0;
             const float top = block.y > 0.5 ? 1.0 : 1.0 - f.y, bottom = block.y > 0.5 ? f.y : 1.0;
-            lit += t.w * left * top + t.z * right * top + t.x * left * bottom + t.y * right * bottom;
+            const float4 weights = float4(left * bottom, right * bottom, right * top, left * top) / 9.0;
+            const float2 uv = clamp((base + block * 2.0) * texel, lo, hi);
+            ShadowAdd(cached, cachedMap.GatherRed(gSamplers[3], uv), uvz.z, weights);
+            if (both) ShadowAdd(mover, movingMap.GatherRed(gSamplers[3], uv), uvz.z, weights);
         }
-        lit /= 9.0;
     }
-    return lerp(1.0, lerp(1.0, lit, params.z), fade);
+    const float sun = tent ? moving.z : 0.0, widest = moving.w;
+    const float turn = ShadowNoise(pixel) * 6.2831853;
+    if (sun > 0.0) {
+        // The search: eight taps of a spiral out to the widest penumbra's half, for each atlas's casters' height (only
+        // their blockers count; the filter's test stays the tent's).
+        const float searchUv = 0.5 * widest / texelWorld * texel.x;
+        [loop] for (uint s = 0; s < 8; ++s) {
+            const float r = sqrt((float(s) + 0.5) / 8.0), a = float(s) * 2.3999632 + turn;
+            const float2 uv = clamp(uvz.xy + float2(cos(a), sin(a)) * (r * searchUv), lo, hi);
+            ShadowAdd(cached, cachedMap.GatherRed(gSamplers[3], uv), uvz.z, 0.0);
+            if (both) ShadowAdd(mover, movingMap.GatherRed(gSamplers[3], uv), uvz.z, 0.0);
+        }
+    }
+    const float range = FrameValue(frame, kFrameShadowRanges)[c];
+    float cast = ShadowDark(cachedMap, cached, uvz, range, texelWorld, size, lo, hi, sun, widest, turn, soft);
+    if (both) cast = max(cast, ShadowDark(movingMap, mover, uvz, range, texelWorld, size, lo, hi, sun, widest, turn, soft));
+    return 1.0 - strength * max(1.0 - facing, cast);
 }
 
 // The effects' lights (V2, the Modern row): each a sphere of light fading to its radius, softly

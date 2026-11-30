@@ -23,6 +23,7 @@ struct ShadowCascades {
     std::array<glm::mat4, 4> atlas{};      // world -> (atlas u, v, depth) of cascade i
     glm::vec4 splits{0.0f};                // view depth where cascade i ends
     glm::vec4 texels{0.0f};                // world size of one texel of cascade i
+    glm::vec4 ranges{0.0f};                // world depth of cascade i's depth range (its depth 0..1 along the light)
 };
 
 // `viewProj` / `cameraPosition`: the camera's; `toLight`: direction toward the light;
@@ -113,6 +114,7 @@ inline ShadowCascades BuildShadowCascades(const glm::mat4& viewProj, const glm::
         out.atlas[static_cast<std::size_t>(i)] = bias * vp;
         out.splits[i] = d1;
         out.texels[i] = texel;
+        out.ranges[i] = 2.0f * radius + behind; // the projection's far less its near
     }
     return out;
 }

@@ -190,15 +190,17 @@ float3 ObjectColor(VSOutput input, float3 albedo, float3 normal, out float shado
     // The environment's object ambient and diffuse from a fixed direction. Materials are white
     // until the object renderer's are read.
     const float3 light = FrameObjectLight(pc.frame);
-    shadow = FrameShadow(pc.frame, input.world, normal, input.viewDepth);
+    const float4 modern = FrameValue(pc.frame, kFrameModern);
+    // A character's light wraps 0.4 past 90 degrees (below): its own shadow starts where that ends.
+    const bool wrapped = input.skinned != 0 && modern.x > 0.5;
+    shadow = FrameShadow(pc.frame, input.world, normal, input.viewDepth, input.position.xy, wrapped ? 0.4 : 0.0);
     // With the sun's cascaded shadows the shadow darkens the finished colour (below): taken out of
     // the light, it would be lost wherever the original's light and lightmap clip to white.
     const bool cascaded = FrameValue(pc.frame, kFrameShadowParams).x > 0.5;
     const float lightShadow = cascaded ? 1.0 : shadow;
-    const float4 modern = FrameValue(pc.frame, kFrameModern);
     const float3 diffuse = FrameValue(pc.frame, kFrameDiffuse).rgb;
     float3 lit;
-    if (input.skinned != 0 && modern.x > 0.5) {
+    if (wrapped) {
         // Characters (Modern): the light wraps past the terminator, and a rim of the sky's light
         // outlines them against the scene.
         const float3 toEye = normalize(FrameValue(pc.frame, kFrameCamera).xyz - input.world);

@@ -4,7 +4,6 @@
 #include <cmath>
 #include <cstring>
 
-#include "kDepthCopyPixelShader.spv.h"
 #include "kModernPixelShader.spv.h"
 #include "kModernVertexShader.spv.h"
 #include "sr/core/Trace.h"
@@ -55,18 +54,7 @@ bool ModernPass::Init(rhi::Device& device, std::string& error) {
     desc.colorFormat = rhi::Format::RGBA8Unorm;
     desc.debugName = "modern (8-bit)";
     ldr_ = device.CreateGraphicsPipeline(desc);
-    rhi::GraphicsPipelineDesc copy;
-    copy.vertexShader = Spirv(kModernVertexShader);
-    copy.fragmentShader = Spirv(kDepthCopyPixelShader);
-    copy.vertexEntry = "VSMain";
-    copy.fragmentEntry = "PSDepthCopy";
-    copy.depthOnly = true;
-    copy.depthFormat = rhi::Format::D32Float;
-    copy.depthTest = true;
-    copy.depthWrite = true;
-    copy.debugName = "depth copy";
-    depthCopy_ = device.CreateGraphicsPipeline(copy);
-    if (!hdr_ || !additive_ || !ldr_ || !depthCopy_) {
+    if (!hdr_ || !additive_ || !ldr_) {
         error = "cannot create the modern passes";
         return false;
     }
@@ -75,7 +63,7 @@ bool ModernPass::Init(rhi::Device& device, std::string& error) {
 
 void ModernPass::Shutdown() {
     if (device_ == nullptr) return;
-    for (rhi::PipelineHandle p : {hdr_, additive_, ldr_, depthCopy_}) device_->DestroyPipeline(p);
+    for (rhi::PipelineHandle p : {hdr_, additive_, ldr_}) device_->DestroyPipeline(p);
     for (rhi::TextureHandle t : {occlusion_, occlusionBlur_, shafts_, fxaaSource_}) device_->DestroyTexture(t);
     for (rhi::TextureHandle t : bloom_) device_->DestroyTexture(t);
     device_ = nullptr;
@@ -280,19 +268,6 @@ void ModernPass::CopyForWater(rhi::CommandList& cmd, rhi::TextureHandle scene, r
     cmd.PushConstants(&push, sizeof(push));
     cmd.Draw(3, 0);
     cmd.EndPass();
-}
-
-void ModernPass::CopyDepth(rhi::CommandList& cmd, rhi::TextureHandle source) const {
-    ModernConstants c;
-    c.textures[0] = device_->BindlessIndex(source);
-    const rhi::TransientAllocation alloc = device_->AllocateTransient(sizeof(c), 16);
-    if (alloc.cpu == nullptr) return;
-    std::memcpy(alloc.cpu, &c, sizeof(c));
-    cmd.BindPipeline(depthCopy_);
-    Push push;
-    push.constants = alloc.gpuAddress;
-    cmd.PushConstants(&push, sizeof(push));
-    cmd.Draw(3, 0);
 }
 
 } // namespace sr::gfx

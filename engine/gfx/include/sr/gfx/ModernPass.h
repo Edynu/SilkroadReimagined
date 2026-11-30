@@ -61,10 +61,6 @@ public:
     void CopyForWater(rhi::CommandList& cmd, rhi::TextureHandle scene, rhi::TextureHandle depth, rhi::TextureHandle target,
                       const glm::mat4& viewProj) const;
 
-    // Inside a depth-only pass whose target was cleared to 1: `source` (a depth texture of the
-    // target's size, sampled) written into the target's depth.
-    void CopyDepth(rhi::CommandList& cmd, rhi::TextureHandle source) const;
-
     // The GPU memory of its targets (made at the first AddPasses, again at a new size).
     std::uint64_t ReservedBytes() const {
         if (!occlusion_) return 0;
@@ -77,7 +73,7 @@ public:
 private:
     void EnsureTargets(std::uint32_t width, std::uint32_t height);
     rhi::Device* device_ = nullptr;
-    rhi::PipelineHandle hdr_, ldr_, additive_, depthCopy_;
+    rhi::PipelineHandle hdr_, ldr_, additive_;
     rhi::TextureHandle occlusion_, occlusionBlur_, shafts_, fxaaSource_;
     static constexpr int kBloomLevels = 5;
     std::array<rhi::TextureHandle, kBloomLevels> bloom_{};
