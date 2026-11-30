@@ -6,6 +6,7 @@
 
 #include "kCullComputeShader.spv.h"
 #include "kWorldBlendedPixelShader.spv.h"
+#include "kWorldCutoutPixelShader.spv.h"
 #include "kWorldDepthPixelShader.spv.h"
 #include "kWorldDepthOnlyVertexShader.spv.h"
 #include "kWorldDepthVertexShader.spv.h"
@@ -123,10 +124,11 @@ bool WorldPass::Init(rhi::Device& device, rhi::Format color, rhi::Format depth, 
     draw.cull = rhi::CullMode::Back; // as the terrain: the original culls counter-clockwise
     // The scene's views reversed (sr/gfx/Depth.h); the depth-only ones (the shadow maps, the audio cubes) standard.
     draw.reversedDepth = !limits.depthOnly;
+    pipelines_.fill({});
     if (limits.depthOnly) {
-        // Shadow casters: both sides (thin walls and roofs leave no light leaks), biased by slope.
-        // Solid parts (bucket 0) without a fragment shader; cut-out and fading ones (bucket 1)
-        // with the one that leaves their holes.
+        // Shadow casters: both sides (thin walls and roofs leave no light leaks), biased by slope. Solid parts without a
+        // fragment shader, cut-out and fading ones with the one that leaves their holes; a two-sided list draws as its
+        // one-sided twin; translucent parts cast no shadow.
         draw.vertexShader = Spirv(kWorldDepthOnlyVertexShader);
         draw.vertexEntry = "VSDepthOnly";
         draw.fragmentShader = {};
@@ -136,18 +138,27 @@ bool WorldPass::Init(rhi::Device& device, rhi::Format color, rhi::Format depth, 
         draw.depthBiasConstant = 1.0f;
         draw.depthBiasSlope = 1.75f;
         draw.debugName = "world (solid shadow casters)";
-        draw_ = device.CreateGraphicsPipeline(draw);
+        pipelines_[kBucketCulled] = device.CreateGraphicsPipeline(draw);
         draw.vertexShader = Spirv(kWorldDepthVertexShader);
         draw.vertexEntry = "VSDepth";
         draw.fragmentShader = Spirv(kWorldDepthPixelShader);
         draw.fragmentEntry = "PSDepth";
         draw.debugName = "world (cut-out shadow casters)";
-        drawTwoSided_ = device.CreateGraphicsPipeline(draw);
+        pipelines_[kBucketCulledCutout] = device.CreateGraphicsPipeline(draw);
     } else {
-        draw_ = device.CreateGraphicsPipeline(draw);
+        // Solid parts with the shader that never discards (the early depth test kept), cut-out ones with the one that does.
+        pipelines_[kBucketCulled] = device.CreateGraphicsPipeline(draw);
+        draw.fragmentShader = Spirv(kWorldCutoutPixelShader);
+        draw.fragmentEntry = "PSCutout";
+        draw.debugName = "world, cut out";
+        pipelines_[kBucketCulledCutout] = device.CreateGraphicsPipeline(draw);
         draw.cull = rhi::CullMode::None;
+        draw.debugName = "world, two-sided, cut out";
+        pipelines_[kBucketTwoSidedCutout] = device.CreateGraphicsPipeline(draw);
+        draw.fragmentShader = Spirv(kWorldPixelShader);
+        draw.fragmentEntry = "PSMain";
         draw.debugName = "world, two-sided";
-        drawTwoSided_ = device.CreateGraphicsPipeline(draw);
+        pipelines_[kBucketTwoSided] = device.CreateGraphicsPipeline(draw);
         // Translucent parts: the shader writes premultiplied colour (each part's own blend factors
         // folded in) and drops the back faces of one-sided ones.
         draw.fragmentShader = Spirv(kWorldBlendedPixelShader);
@@ -155,7 +166,7 @@ bool WorldPass::Init(rhi::Device& device, rhi::Format color, rhi::Format depth, 
         draw.blend = rhi::BlendMode::PremultipliedAlpha;
         draw.depthWrite = false;
         draw.debugName = "world, translucent";
-        drawBlended_ = device.CreateGraphicsPipeline(draw);
+        pipelines_[kBucketBlended] = device.CreateGraphicsPipeline(draw);
     }
 
     rhi::BufferDesc desc;
@@ -181,7 +192,9 @@ bool WorldPass::Init(rhi::Device& device, rhi::Format color, rhi::Format depth, 
     readback_ = device.CreateBuffer(readback);
     const std::uint64_t lists = views * kLists * std::uint64_t{maxDraws};
     reservedBytes_ = lists * (sizeof(rhi::DrawIndexedIndirectCommand) + kDrawRecordBytes) + kCountsBytes * (1 + kReadbackSlots);
-    if (!cull_ || !draw_ || !drawTwoSided_ || (!limits.depthOnly && !drawBlended_) || !commands_ || !counts_ || !draws_ || !readback_ ||
+    bool pipelines = pipelines_[kBucketCulled] && pipelines_[kBucketCulledCutout];
+    if (!limits.depthOnly) pipelines = pipelines && pipelines_[kBucketTwoSided] && pipelines_[kBucketTwoSidedCutout] && pipelines_[kBucketBlended];
+    if (!cull_ || !pipelines || !commands_ || !counts_ || !draws_ || !readback_ ||
         device.StorageIndex(counts_) == 0) {
         error = "cannot create the GPU-driven world pass";
         return false;
@@ -192,9 +205,10 @@ bool WorldPass::Init(rhi::Device& device, rhi::Format color, rhi::Format depth, 
 void WorldPass::Shutdown() {
     if (device_ == nullptr) return;
     device_->DestroyPipeline(cull_);
-    device_->DestroyPipeline(draw_);
-    device_->DestroyPipeline(drawTwoSided_);
-    if (drawBlended_) device_->DestroyPipeline(drawBlended_);
+    for (rhi::PipelineHandle& pipeline : pipelines_) {
+        if (pipeline) device_->DestroyPipeline(pipeline);
+        pipeline = {};
+    }
     device_->DestroyBuffer(commands_);
     device_->DestroyBuffer(counts_);
     device_->DestroyBuffer(draws_);
@@ -337,8 +351,8 @@ void WorldPass::Draw(rhi::CommandList& cmd, const glm::mat4& viewProj, const Geo
     const std::uint32_t maxDraws = limits_.maxDraws;
     for (std::uint32_t bucket = 0; bucket < kBucketCount; ++bucket) {
         if (bucket == kBucketBlended ? parts == Parts::Solid : parts == Parts::Translucent) continue;
-        if (bucket == kBucketBlended && !drawBlended_) continue;
-        cmd.BindPipeline(bucket == kBucketBlended ? drawBlended_ : bucket == kBucketTwoSided ? drawTwoSided_ : draw_);
+        if (!pipelines_[bucket]) continue;
+        cmd.BindPipeline(pipelines_[bucket]);
         cmd.PushConstants(&push, sizeof(push));
         const std::uint32_t list = bucket + (phase == Phase::AfterWater ? kBucketCount : 0);
         cmd.DrawIndexedIndirectCount(commands_, std::size_t{list} * maxDraws * sizeof(rhi::DrawIndexedIndirectCommand), counts_,
@@ -360,8 +374,10 @@ void WorldPass::DrawDepth(rhi::CommandList& cmd, const glm::mat4& viewProj, cons
     push.frame = frame;
     const std::uint32_t maxDraws = limits_.maxDraws;
     for (std::uint32_t list = 0; list < kLists; ++list) {
-        if (list % kBucketCount == kBucketBlended) continue; // translucent parts cast no shadow (Cull.hlsl)
-        cmd.BindPipeline(list % kBucketCount == kBucketTwoSided ? drawTwoSided_ : draw_);
+        // Shadow casters fill the culled lists alone (Cull.hlsl: they draw both sides anyway); translucent parts cast none.
+        const std::uint32_t bucket = list % kBucketCount;
+        if (bucket != kBucketCulled && bucket != kBucketCulledCutout) continue;
+        cmd.BindPipeline(pipelines_[bucket]);
         cmd.PushConstants(&push, sizeof(push));
         const std::size_t at = std::size_t{view} * kLists + list;
         cmd.DrawIndexedIndirectCount(commands_, at * maxDraws * sizeof(rhi::DrawIndexedIndirectCommand), counts_, CountOffset(view, list),

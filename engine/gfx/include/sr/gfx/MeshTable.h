@@ -23,8 +23,8 @@ struct MeshRecord {
     std::uint32_t vertexOffset = 0; // bytes into the geometry pool
     std::uint32_t vertexFlags = 0;  // kVertex*
     std::uint32_t texture = 0;      // bindless index (0: white)
-    std::uint32_t materialFlags = 0; // kMaterial*
-    std::uint32_t bucket = 0;       // the draw list it goes to (kBucket*)
+    std::uint32_t materialFlags = 0; // kMaterial* (the draw list it goes to follows from them: Cull.hlsl)
+    std::uint32_t normalMap = 0;    // bindless index of the part's normal map (0: none; kept for normal mapping)
     std::uint32_t vertexCount = 0;  // (the skinning pass walks them)
     float sphere[4]{};              // bounding sphere in model space: centre, radius
     std::uint32_t lightmap = 0;     // bindless index of the part's lightmap (0: none)
@@ -36,14 +36,18 @@ struct MeshRecord {
 };
 static_assert(sizeof(MeshRecord) == 64);
 
-// Draw lists (one pipeline each): the original draws objects culling counter-clockwise faces, except for two-sided
-// materials (flag 1). A model's front and
-// back faces often lie on each other (sails, banners): drawn both, they fight. Translucent parts
-// (kMaterialBlended: waterfalls, glows) draw after the solid ones, blended, without depth writes.
+// Draw lists (one pipeline each; Cull.hlsl picks a part's from its material and its instance): the original draws objects
+// culling counter-clockwise faces, except for two-sided materials (flag 1). A model's front and
+// back faces often lie on each other (sails, banners): drawn both, they fight. Solid parts and cut-out ones (an
+// alpha-tested material, a fading instance) apart: only the cut-out ones' shader may discard (a shader that may discard
+// loses the early depth test for every pixel it draws). Translucent parts (kMaterialBlended: waterfalls, glows) draw
+// after the solid ones, blended, without depth writes.
 constexpr std::uint32_t kBucketCulled = 0;
-constexpr std::uint32_t kBucketTwoSided = 1;
-constexpr std::uint32_t kBucketBlended = 2;
-constexpr std::uint32_t kBucketCount = 3;
+constexpr std::uint32_t kBucketCulledCutout = 1;
+constexpr std::uint32_t kBucketTwoSided = 2;
+constexpr std::uint32_t kBucketTwoSidedCutout = 3;
+constexpr std::uint32_t kBucketBlended = 4;
+constexpr std::uint32_t kBucketCount = 5;
 
 class MeshTable {
 public:

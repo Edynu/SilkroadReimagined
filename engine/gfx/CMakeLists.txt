@@ -34,6 +34,7 @@ sr_add_shader(sr_gfx SOURCE shaders/Cull.hlsl ENTRY CSMain PROFILE cs_6_0 NAME k
 sr_add_shader(sr_gfx SOURCE shaders/Skin.hlsl ENTRY CSMain PROFILE cs_6_0 NAME kSkinComputeShader)
 sr_add_shader(sr_gfx SOURCE shaders/World.hlsl ENTRY VSMain PROFILE vs_6_0 NAME kWorldVertexShader)
 sr_add_shader(sr_gfx SOURCE shaders/World.hlsl ENTRY PSMain PROFILE ps_6_0 NAME kWorldPixelShader)
+sr_add_shader(sr_gfx SOURCE shaders/World.hlsl ENTRY PSCutout PROFILE ps_6_0 NAME kWorldCutoutPixelShader)
 sr_add_shader(sr_gfx SOURCE shaders/World.hlsl ENTRY PSBlended PROFILE ps_6_0 NAME kWorldBlendedPixelShader)
 sr_add_shader(sr_gfx SOURCE shaders/World.hlsl ENTRY VSDepth PROFILE vs_6_0 NAME kWorldDepthVertexShader)
 sr_add_shader(sr_gfx SOURCE shaders/World.hlsl ENTRY VSDepthOnly PROFILE vs_6_0 NAME kWorldDepthOnlyVertexShader)

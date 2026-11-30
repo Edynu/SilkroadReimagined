@@ -102,9 +102,11 @@ private:
     // The counts of cullings whose frames are done, into usage_ (the render thread, before a culling).
     void CollectCounts();
     rhi::Device* device_ = nullptr;
-    // The draws: back faces culled, two-sided, translucent (blended, no depth writes; none in a
-    // depth-only pass, where translucent parts cast no shadow).
-    rhi::PipelineHandle cull_, draw_, drawTwoSided_, drawBlended_;
+    // The draws, a pipeline per list (MeshTable.h's buckets): back faces culled or two-sided, solid (never discarding) or
+    // cut out, and translucent (blended, no depth writes). A depth-only pass has the first two alone (its two-sided lists
+    // draw with them; translucent parts cast no shadow).
+    rhi::PipelineHandle cull_;
+    std::array<rhi::PipelineHandle, kBucketCount> pipelines_{};
     rhi::BufferHandle commands_, counts_, draws_;
     std::uint64_t arenaAddress_ = 0; // the skin arena's vertices the last culling's draws read (0: none)
     // The counts copied after each culling into a slot of a mapped ring, read once its frame is done.

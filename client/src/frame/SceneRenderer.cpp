@@ -117,7 +117,10 @@ bool SceneRenderer::Init(rhi::Device& device, gfx::AssetStore& assets, std::uint
     skinLimits.instances = kWorldInstances;
     skinLimits.name = "scene";
     if (!skins_.Init(device, skinLimits, error)) return false;
+    // Draws a list (ten lists a view: five buckets in two phases): the most seen at 2,000 walkers was under 6,000 on
+    // screen and 7,000 in the shadows' fullest list (the end of a run reports them; a list that runs out says so).
     gfx::WorldPass::Limits worldLimits;
+    worldLimits.maxDraws = 1u << 16;
     worldLimits.name = "scene";
     if (!worldPass_.Init(device, kSceneColor, rhi::Format::D32Float, worldLimits, error)) return false;
     if (!overlay_.Init(device, kOverlayInstances, error)) return false;
@@ -139,7 +142,7 @@ bool SceneRenderer::Init(rhi::Device& device, gfx::AssetStore& assets, std::uint
     sphereGray_ = assets.RequestTexture("prim\\mtrl\\etc\\spheremap_gray.ddj");
     sphereHighlight_ = assets.RequestTexture("prim\\mtrl\\etc\\spheremap_highlight.ddj");
     gfx::WorldPass::Limits shadowLimits;
-    shadowLimits.maxDraws = 1u << 16;
+    shadowLimits.maxDraws = 1u << 15;
     shadowLimits.depthOnly = true;
     shadowLimits.views = 4; // a view per cascade
     shadowLimits.name = "shadows";

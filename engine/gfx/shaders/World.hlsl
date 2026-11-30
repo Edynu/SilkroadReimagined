@@ -29,15 +29,19 @@ struct VSOutput {
     nointerpolation uint texture : TEXTURE;
     nointerpolation uint material : MATERIAL;
     nointerpolation uint lightmap : LIGHTMAP; // bindless index, 0: none
-    nointerpolation uint light : LIGHT;       // 1 + the instance's point light, 0: none
-    nointerpolation uint fade : FADE;         // 0 whole .. 255 gone (GpuScene.h kInstanceFadeShift)
+    // The instance's flags (GpuScene.h) as they are: bits 16-31 1 + its point light (0 none), 8-15 its fade (0 whole .. 255
+    // gone), 1-7 1 + the frame's material tint it takes (0 none); one flat value, read through Light, Fade and Tint.
+    nointerpolation uint flags : FLAGS;
     nointerpolation uint skinned : SKINNED;   // 1: a character (the Modern character lighting)
-    nointerpolation uint tint : TINT;         // 1 + the frame's material tint it takes, 0: none (GpuScene.h kInstanceTintShift)
     // The plus glow (gfx::kMaterialEquipGlow): its texture (bindless, 0 none), its moved coordinates, its colour now.
     float2 glowUv : TEXCOORD2;
     nointerpolation uint glow : GLOW;
     nointerpolation float3 glowColor : GLOWCOLOR;
 };
+
+uint Light(VSOutput input) { return input.flags >> 16; }        // 1 + the instance's point light, 0: none
+uint Fade(VSOutput input) { return (input.flags >> 8) & 0xFF; }  // 0 whole .. 255 gone
+uint Tint(VSOutput input) { return (input.flags >> 1) & 0x7F; }  // 1 + the frame's material tint, 0: none
 
 float4 UnpackRgba(uint v) {
     return float4(v & 0xFF, (v >> 8) & 0xFF, (v >> 16) & 0xFF, v >> 24) / 255.0;
@@ -119,10 +123,7 @@ VSOutput VSMain(uint vertexId : SV_VertexID, [[vk::builtin("BaseInstance")]] uin
     output.world = world;
     output.lightmapUv = lightmapped ? vk::RawBufferLoad<float2>(v + 32, 4) : float2(0, 0);
     output.lightmap = lightmapped ? vk::RawBufferLoad<uint>(mesh + 48, 4) : 0;
-    const uint flags = vk::RawBufferLoad<uint>(record + 52, 4);
-    output.light = flags >> 16;
-    output.fade = (flags >> 8) & 0xFF;
-    output.tint = (flags >> 1) & 0x7F;
+    output.flags = vk::RawBufferLoad<uint>(record + 52, 4);
     output.skinned = draw.z != 0xFFFFFFFFu ? 1u : 0u;
     return output;
 }
@@ -135,10 +136,11 @@ float AlphaReference(uint material) {
 
 // Fading in or out: a 4 x 4 ordered pattern leaves out that share of the pixels.
 bool FadeCut(VSOutput input) {
-    if (input.fade == 0) return false;
+    const uint fade = Fade(input);
+    if (fade == 0) return false;
     const uint2 p = uint2(input.position.xy) & 3;
     const uint bayer[16] = {0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5};
-    return (float(bayer[p.y * 4 + p.x]) + 0.5) * 16.0 < float(input.fade);
+    return (float(bayer[p.y * 4 + p.x]) + 0.5) * 16.0 < float(fade);
 }
 // The pixel shaders below decide a cut first and discard only at their end, after the lighting: a `discard` before
 // the effect lights' loop hung the AMD driver (the translucent parts of the Donwhang cave lost the device every
@@ -217,8 +219,9 @@ float3 ObjectColor(VSOutput input, float3 albedo, float3 normal, out float shado
     const float3 effectLight = FrameEffectLight(pc.frame, input.world, normal, input.position.xy);
     // The instance's point light (dungeons): its ambient, and its diffuse attenuated by distance.
     const uint lights = uint(FrameValue(pc.frame, kFrameLights).x);
-    if (input.light != 0 && input.light <= lights) {
-        const uint at = kFramePointLights + (input.light - 1) * 64;
+    const uint light0 = Light(input);
+    if (light0 != 0 && light0 <= lights) {
+        const uint at = kFramePointLights + (light0 - 1) * 64;
         const float3 toLight = FrameValue(pc.frame, at).xyz - input.world;
         const float distance = max(length(toLight), 1e-3);
         const float3 attenuation = FrameValue(pc.frame, at + 48).xyz;
@@ -231,8 +234,9 @@ float3 ObjectColor(VSOutput input, float3 albedo, float3 normal, out float shado
     if (glowing) lit = float3(1.0, 1.0, 1.0);
     // A material tint (a skill's SCT_MAT): the 1.188 model's material diffuse and ambient, so every
     // light on it times the colour.
-    if (input.tint != 0 && input.tint <= uint(FrameValue(pc.frame, kFrameLights).z)) {
-        lit *= FrameValue(pc.frame, uint(FrameValue(pc.frame, kFrameLights).y) + (input.tint - 1) * 16).rgb;
+    const uint tint = Tint(input);
+    if (tint != 0 && tint <= uint(FrameValue(pc.frame, kFrameLights).z)) {
+        lit *= FrameValue(pc.frame, uint(FrameValue(pc.frame, kFrameLights).y) + (tint - 1) * 16).rgb;
     }
     float3 color = albedo * saturate(lit);
     // Lightmapped meshes: lit like the rest, then times the baked light, doubled.
@@ -326,13 +330,11 @@ float3 MetalSheen(VSOutput input, float4 albedo, float3 normal) {
     return saturate(albedo.rgb + albedo.a * shine);
 }
 
-float4 PSMain(VSOutput input) : SV_Target {
-    const float4 albedo = gTextures[NonUniformResourceIndex(input.texture)].Sample(gSamplers[0], input.uv);
-    const bool cut = ((input.material & 1) != 0 && albedo.a < AlphaReference(input.material)) || FadeCut(input);
+// A solid or cut-out part's lit colour (fogged, opaque).
+float4 Lit(VSOutput input, float4 albedo) {
     const float3 normal = normalize(input.normal);
     float shadow;
     float3 color = ObjectColor(input, MetalSheen(input, albedo, normal), normal, shadow);
-    if (cut) discard;
     if ((input.material & 64) != 0 && FrameValue(pc.frame, kFrameWaterCopy).w > 0.5) {
         color = ObjectWater(input, albedo.rgb, color, normal, shadow);
     }
@@ -345,6 +347,29 @@ float4 PSMain(VSOutput input) : SV_Target {
         color = saturate(albedo.rgb + stage0);
     }
     return float4(FrameObjectFog(pc.frame, color, input.viewDepth), 1.0);
+}
+
+// Solid parts (neither cut out by their texture nor fading): no `discard` anywhere, so the GPU keeps its early depth test
+// for them (a shader that may discard loses it for every pixel it draws).
+float4 PSMain(VSOutput input) : SV_Target {
+    return Lit(input, gTextures[NonUniformResourceIndex(input.texture)].Sample(gSamplers[0], input.uv));
+}
+
+// Cut-out parts (alpha-tested materials, fading instances; Cull.hlsl lists them apart). The cut is decided first; a 2 x 2
+// block of pixels all four of which are cut skips the lighting (leaves and fences are mostly holes). Each pixel tells it
+// from the derivatives of the cut (its row and column neighbours, and the diagonal from the derivative of a derivative),
+// so all four take the same way and the lighting's own derivatives stay whole. `discard` stays last (one before the
+// effect lights' loop hung the AMD driver: FadeCut's note).
+float4 PSCutout(VSOutput input) : SV_Target {
+    const float4 albedo = gTextures[NonUniformResourceIndex(input.texture)].Sample(gSamplers[0], input.uv);
+    const bool cut = ((input.material & 1) != 0 && albedo.a < AlphaReference(input.material)) || FadeCut(input);
+    const float c = cut ? 1.0 : 0.0;
+    const float dy = ddy_fine(c);
+    const bool blockCut = cut && ddx_fine(c) == 0.0 && dy == 0.0 && ddx_fine(dy) == 0.0;
+    float4 color = float4(0.0, 0.0, 0.0, 1.0);
+    [branch] if (!blockCut) color = Lit(input, albedo);
+    if (cut) discard;
+    return color;
 }
 
 // How much of an object's colour its fog keeps (FrameObjectFog's blend).
@@ -427,7 +452,7 @@ DepthOutput VSDepth(uint vertexId : SV_VertexID, [[vk::builtin("BaseInstance")]]
     output.uv = full.uv;
     output.texture = full.texture;
     output.material = full.material;
-    output.fade = full.fade;
+    output.fade = Fade(full);
     return output;
 }
 

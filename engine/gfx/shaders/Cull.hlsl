@@ -10,11 +10,12 @@
 // The lists come in two phases, as the original draws ("Water"): what stands below
 // the water level, and every skinned instance (the entities), draws before the water, the rest
 // after it: a character wading shows under the surface through the water, tinted by it (the
-// original's, the user's screenshot 2026-11-21). A list is bucket + phase * 3 (buckets: culled,
-// two-sided, translucent).
+// original's, the user's screenshot 2026-11-21). A list is bucket + phase * 5 (buckets: culled
+// solid, culled cut-out, two-sided solid, two-sided cut-out, translucent; gfx/MeshTable.h): a part's
+// from its material (two-sided, blended, alpha-tested) and its instance (fading: cut out).
 // Several views (the sun's shadow cascades) are culled in one pass: a part goes to each view's
-// lists it touches (list + view * 6). The counts of view 0 are at 0, those of views 1..3 at
-// 64 + ((view - 1) * 6 + list) * 4.
+// lists it touches (list + view * 10). The counts of view 0 are at 0, those of views 1..3 at
+// 64 + ((view - 1) * 10 + list) * 4.
 
 [[vk::binding(2, 0)]] RWByteAddressBuffer gBuffers[];
 
@@ -48,15 +49,20 @@ struct PushData {
 //                              in place of staticViews: the sun's shadows draw them every frame into the near
 //                              cascades and keep them out of the cached ones there (a cached sway would stand still)
 //   uint64 skinBases       520 the skin arena's bases: an instance slot's first vertex (0xFFFFFFFF: none, or no room)
-//   uint cutoutBucket      484 1: the bucket is 1 for cut-out or fading parts, 0 for solid ones
-//                              (shadow casters: the solid ones draw without a fragment shader);
-//                              translucent parts (bucket 2) are left out: they cast no shadow
+//   uint shadowCasters     484 1: shadow casters, translucent parts left out (they cast no shadow; the solid
+//                              ones draw without a fragment shader, the cut-out ones with the one that cuts)
+//   uint waterBlended      488 1: the modern water's pools (kMaterialWater) go to the translucent list
 static const uint kNotSkinned = 0xFFFFFFFFu;
-static const uint kBuckets = 3; // MeshTable's kBucketCount
-static const uint kBucketBlended = 2;
+static const uint kBuckets = 5; // MeshTable's kBucketCount
+static const uint kBucketTwoSided = 2;
+static const uint kBucketBlended = 4;
 static const uint kInstanceSkinned = 1;
 static const uint kVertexSkinned = 2;
+static const uint kMaterialAlphaTest = 1;
+static const uint kMaterialTwoSided = 4;
 static const uint kMaterialFoliage = 8;
+static const uint kMaterialBlended = 16;
+static const uint kMaterialWater = 64;
 static const uint kListsPerView = kBuckets * 2;
 
 uint CountOffset(uint view, uint list) { return view == 0 ? list * 4 : 64 + ((view - 1) * kListsPerView + list) * 4; }
@@ -127,7 +133,8 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
         const uint partBase = skinned && boned ? skinBase + offset : kNotSkinned;
         if (skinned && boned) offset += vk::RawBufferLoad<uint>(m + 28, 4); // before any part is left out: every view counts alike
         if (posing && !skinned && boned) continue; // no room in the arena for it
-        if (shadowCasters && vk::RawBufferLoad<uint>(m + 24, 4) == kBucketBlended) continue;
+        const uint material = vk::RawBufferLoad<uint>(m + 20, 4);
+        if (shadowCasters && (material & kMaterialBlended) != 0) continue;
         const float4 sphere = vk::RawBufferLoad<float4>(m + 32, 16);
         const float3 centre = float3(dot(r0.xyz, sphere.xyz) + r0.w, dot(r1.xyz, sphere.xyz) + r1.w, dot(r2.xyz, sphere.xyz) + r2.w);
         const float radius = sphere.w * scale;
@@ -135,7 +142,7 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
         if (minAngle > 0.0 && !entity && radius < minAngle * length(centre - vk::RawBufferLoad<float3>(c + 496, 4))) continue;
         uint seen = 0; // a bit per view whose frustum the part touches
         const uint skinnedViews = vk::RawBufferLoad<uint>(c + 480, 4);
-        const bool foliage = !entity && (vk::RawBufferLoad<uint>(m + 20, 4) & kMaterialFoliage) != 0;
+        const bool foliage = !entity && (material & kMaterialFoliage) != 0;
         const uint foliageViews = vk::RawBufferLoad<uint>(c + 512, 4);
         for (uint v = 0; v < views; ++v) {
             if (radius < vk::RawBufferLoad<float>(c + 464 + v * 4, 4)) continue;
@@ -160,13 +167,14 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
             ClaimSkinning(c, id.x, meshBase, meshCount, skinBase);
         }
 
-        uint kind = vk::RawBufferLoad<uint>(m + 24, 4);
-        // The modern water's pools after the scene's copy: in the translucent list (flag at 488).
-        if (!shadowCasters && vk::RawBufferLoad<uint>(c + 488, 4) != 0 && (vk::RawBufferLoad<uint>(m + 20, 4) & 64) != 0) kind = kBucketBlended;
-        if (shadowCasters) {
-            const bool cutout = (vk::RawBufferLoad<uint>(m + 20, 4) & 1) != 0 || ((vk::RawBufferLoad<uint>(record + 52, 4) >> 8) & 0xFF) != 0;
-            kind = cutout ? 1 : 0;
-        }
+        // Its list: translucent (blended; the modern water's pools after the scene's copy, flag at 488), else culled or
+        // two-sided, cut out (an alpha-tested material, a fading instance) or solid.
+        const bool blended = (material & kMaterialBlended) != 0 ||
+                             (!shadowCasters && vk::RawBufferLoad<uint>(c + 488, 4) != 0 && (material & kMaterialWater) != 0);
+        const bool cutout = (material & kMaterialAlphaTest) != 0 || ((vk::RawBufferLoad<uint>(record + 52, 4) >> 8) & 0xFF) != 0;
+        // (Shadow casters draw both sides alike: the culled lists alone, two draws a view rather than four.)
+        const uint sides = (material & kMaterialTwoSided) != 0 && !shadowCasters ? kBucketTwoSided : 0;
+        const uint kind = blended ? kBucketBlended : sides + (cutout ? 1 : 0);
         const uint bucket = kind + phase * kBuckets;
         for (uint v = 0; v < views; ++v) {
         if ((seen & (1u << v)) == 0) continue;

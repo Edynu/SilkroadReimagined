@@ -825,10 +825,7 @@ void AssetStore::Promote() {
                 m.vertexOffset = static_cast<std::uint32_t>(part.vertexOffset);
                 m.vertexFlags = part.vertexFlags;
                 m.texture = part.textureBindless;
-                m.materialFlags = part.materialFlags;
-                m.bucket = (part.materialFlags & kMaterialBlended) != 0    ? kBucketBlended
-                           : (part.materialFlags & kMaterialTwoSided) != 0 ? kBucketTwoSided
-                                                                           : kBucketCulled;
+                m.materialFlags = part.materialFlags; // its draw list follows from them (Cull.hlsl)
                 m.vertexCount = part.vertexCount;
                 m.lightmap = part.lightmapBindless;
                 if ((part.materialFlags & kMaterialEquipGlow) != 0) {
