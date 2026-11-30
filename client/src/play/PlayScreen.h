@@ -240,6 +240,8 @@ private:
     double HeldUntil(double now) const;
     // The weather the server last told (proto::WeatherNow), given to each new place's world.
     game::proto::WeatherNow weather_;
+    // The world's events on (proto::WorldEvents): their decoration sets in each place's world.
+    std::vector<std::string> worldEvents_;
     // The game clock carried from place to place (the original's runs on through teleports): hours and day; < 0 hours: not
     // yet (the client's own from 00:00 at its first place, as the original's starts, until the server's WorldClock).
     double clockHours_ = -1.0;

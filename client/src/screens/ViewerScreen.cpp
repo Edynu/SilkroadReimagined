@@ -304,6 +304,7 @@ void ViewerScreen::Present(ScreenContext& context, FrameSnapshot& snapshot) {
         camera_.pitch = 0.2f;
         context.camera.Store(camera_.yaw, camera_.pitch);
         framed_ = true;
+        core::LogInfo("viewer: {} bounds {:.1f} x {:.1f} x {:.1f} (width, height, depth)", path_, dx, dy, dz);
     }
 
     SceneItem item;

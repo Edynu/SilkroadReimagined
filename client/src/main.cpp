@@ -26,6 +26,8 @@
 //   crowd benchmark: --characters N --burst-every-ticks N --burst-size N --record-chunks N
 //                    --simulation-rate HZ --apply-budget-ms MS --hash-step N
 //   viewer: --open <path> (.bsr .cpd .bms .ddj .dds) --animation N
+//   --decorations SET[,SET]       an event's decorations in the world (our content packs' reimagined\events\SET\decorations.txt,
+//                                 e.g. christmas); in the game the server names them
 //   world (C3 test scenes): --region X,Y (78,105) --world-radius R (2) --camera x,y,z,yaw,pitch
 //                           --characters N [--character-models a.bsr,...] --clock H (12) --time-of-day t
 //                           --day N --view-distance 0..4 (4) --glow false --lens-flare false --hud

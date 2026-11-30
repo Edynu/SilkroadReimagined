@@ -8,6 +8,7 @@
 //   the play's start. Where the character registered from is its way home.
 // - So-Ok's Subscription Card (the original's _FlagWorld_EventParticipants and _AddFlagEventParticipant): a row per
 //   account, its uses counted.
+// - The world's seasonal events (ours, sr_world_events): which are on.
 
 #include <cstdint>
 #include <string>
@@ -44,5 +45,10 @@ bool LoadEventEntries(Database& db, EventKind event, std::vector<EventEntryRow>&
 bool AddFlagEventParticipant(Database& db, std::int64_t jid, std::string& error);
 // Its count (0: no row).
 int FlagEventParticipantCount(Database& db, std::int64_t jid);
+
+// The world's seasonal events (ours, sr_world_events; sr/game/WorldEventProtocol.h): the names of those on, sorted.
+bool LoadWorldEvents(Database& db, std::vector<std::string>& active, std::string& error);
+// One switched on or off (its row made the first time), and by whom.
+bool SetWorldEvent(Database& db, const std::string& name, bool active, const std::string& by, std::string& error);
 
 } // namespace sr::server

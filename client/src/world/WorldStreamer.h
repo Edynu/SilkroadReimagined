@@ -17,6 +17,7 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <string>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -25,6 +26,7 @@
 
 #include "frame/FrameSnapshot.h"
 #include "sr/anim/Pose.h"
+#include "sr/assets/Decorations.h"
 #include "sr/assets/Terrain.h"
 #include "sr/game/NavLoader.h"
 #include "sr/gfx/AssetStore.h"
@@ -93,6 +95,12 @@ public:
         navLoader_ = loader;
         navWorld_ = world;
     }
+    // An event's decorations (sr/assets/Decorations.h; null or empty: none): each placed with its region as a map
+    // object is (its model's effects, the camera's collision, a clip if it has one), under keys of its own, its model by
+    // path. Another list takes the old one's place in the placed regions at once (an event switched on or off without a
+    // restart). Kept over Stop and Start (a teleport).
+    void SetDecorations(gfx::AssetStore& assets, std::shared_ptr<const std::vector<assets::Decoration>> decorations,
+                        std::vector<WorldCommand>& commands);
 
     // A handle for another world instance (characters share the handle space).
     std::uint32_t NewHandle();
@@ -117,6 +125,7 @@ public:
     int OriginY() const { return originY_; }
     struct Stats {
         std::size_t regions = 0, resident = 0, placements = 0, instances = 0, objects = 0;
+        std::size_t decorations = 0; // of the placements: an event's (SetDecorations)
         std::uint64_t requested = 0, released = 0; // regions over the streamer's life
         std::size_t unknownObjects = 0;
         game::NavLoader::Stats navigation;
@@ -149,7 +158,7 @@ private:
         bool placed = false;
         bool navigation = false; // its navigation asked for
         std::vector<std::uint32_t> keys;    // the objects it lists (PlacedKey), each once
-        std::vector<std::uint32_t> objects; // object.ifo ids they use
+        std::vector<std::uint32_t> objects; // object.ifo ids they use (a decoration's: its model's id)
     };
     // An object as one instance however many blocks and regions list it (a big building is listed
     // in every block it covers, up to some 300 times: drawn once each, they shaded the same pixels
@@ -160,7 +169,7 @@ private:
     }
     struct Placed {
         std::uint32_t handle = 0;
-        std::uint32_t object = 0; // object.ifo id
+        std::uint32_t object = 0; // object.ifo id (a decoration's: its model's id)
         std::uint32_t uses = 0;   // regions listing it that are placed
         gfx::AssetId model;
         std::array<float, 12> world{}; // where it stands (its instance's rows)
@@ -173,8 +182,22 @@ private:
     };
     void Place(gfx::AssetStore& assets, Region& region, std::vector<WorldCommand>& commands);
     void Unplace(gfx::AssetStore& assets, Region& region, std::vector<WorldCommand>& commands);
+    // One instance of `object` (an object.ifo id, or a decoration's model id) under `key` at `world`, listed by `region`.
+    void PlaceInstance(gfx::AssetStore& assets, Region& region, std::uint32_t key, std::uint32_t object,
+                       const std::array<float, 12>& world, std::vector<WorldCommand>& commands);
+    // One listing of `key` let go: its instance removed when no placed region lists it any more.
+    void UnplaceKey(gfx::AssetStore& assets, std::uint32_t key, std::vector<WorldCommand>& commands);
+    void PlaceDecorations(gfx::AssetStore& assets, Region& region, std::vector<WorldCommand>& commands);
+    // Decorations' keys and models' ids: the region 0xFFFF, which no map has (a map object's key is its region and uid),
+    // and above every object.ifo id; 65,536 decorations and as many models at most.
+    static constexpr std::uint32_t kDecorationBase = 0xFFFF0000u;
+    static bool IsDecoration(std::uint32_t keyOrObject) { return keyOrObject >= kDecorationBase; }
 
     const assets::AssetIndex* objects_ = nullptr;
+    std::shared_ptr<const std::vector<assets::Decoration>> decorations_;
+    std::unordered_map<std::uint16_t, std::vector<std::uint32_t>> decorationsByRegion_; // region id -> indices
+    std::vector<std::uint32_t> decorationModelOf_; // a decoration's index -> its model's id (kDecorationBase + n)
+    std::vector<std::string> decorationModels_;    // n -> the model's path
     game::NavLoader* navLoader_ = nullptr;
     game::NavWorld* navWorld_ = nullptr;
     Settings settings_;

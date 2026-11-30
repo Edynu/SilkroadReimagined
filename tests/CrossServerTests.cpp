@@ -314,6 +314,59 @@ TEST_CASE("Two game servers: the world's clock: a game master's hour reaches the
     CHECK_FALSE(bob.c->Expect(none, std::chrono::milliseconds(300)));
 }
 
+TEST_CASE("Two game servers: the world's events: a game master's switch reaches both servers, is kept, and is told at entry") {
+    TestDatabase t;
+    SKIP_WITHOUT_DATABASE(t);
+    {
+        Pair pair(t);
+        Player keeper = pair.a.Join("Keeper", 30, true, true), bob = pair.b.Join("Bob");
+        // At entry: none on.
+        CHECK(Next<proto::WorldEvents>(keeper).active.empty());
+        CHECK(Next<proto::WorldEvents>(bob).active.empty());
+        CHECK(Say(keeper, proto::ChatKind::All, 1, "", "/event christmas on").result == proto::ChatResult::Ok);
+        CHECK(Next<proto::ChatLine>(keeper).text == "event christmas on");
+        // Both servers' players told at once, with the one just started.
+        for (Player* p : {&keeper, &bob}) {
+            const auto on = Next<proto::WorldEvents>(*p);
+            CHECK(on.active == std::vector<std::string>{"christmas"});
+            CHECK(on.started == "christmas");
+        }
+        CHECK(Say(keeper, proto::ChatKind::All, 2, "", "/event").result == proto::ChatResult::Ok);
+        CHECK(Next<proto::ChatLine>(keeper).text == "events on: christmas");
+        // An unknown event: refused, nothing told (three lines: a fourth in 4 s would be the chat's flood).
+        CHECK(Say(keeper, proto::ChatKind::All, 3, "", "/event easter on").result == proto::ChatResult::Ok);
+        CHECK(Next<proto::ChatLine>(keeper).text == "/event NAME ON|OFF (events: christmas)");
+        proto::WorldEvents none;
+        CHECK_FALSE(bob.c->Expect(none, std::chrono::milliseconds(300)));
+        // Not a game master's: never a command.
+        CHECK(Say(bob, proto::ChatKind::All, 1, "", "/event christmas off").result == proto::ChatResult::Ok);
+        CHECK_FALSE(bob.c->Expect(none, std::chrono::milliseconds(300)));
+    }
+    {
+        // Servers started again: still on, told at entry.
+        Pair pair(t);
+        Player keeper = pair.a.Join("Keeper2", 30, true, true), ann = pair.b.Join("Ann");
+        CHECK(Next<proto::WorldEvents>(ann).active == std::vector<std::string>{"christmas"});
+        const auto atEntry = Next<proto::WorldEvents>(keeper);
+        CHECK(atEntry.active == std::vector<std::string>{"christmas"});
+        CHECK(atEntry.started.empty());
+        // A switch that is not ON or OFF: refused; on again: nothing told.
+        CHECK(Say(keeper, proto::ChatKind::All, 1, "", "/event christmas maybe").result == proto::ChatResult::Ok);
+        CHECK(Next<proto::ChatLine>(keeper).text == "/event NAME ON|OFF (events: christmas)");
+        CHECK(Say(keeper, proto::ChatKind::All, 2, "", "/event Christmas ON").result == proto::ChatResult::Ok);
+        CHECK(Next<proto::ChatLine>(keeper).text == "event christmas on");
+        proto::WorldEvents none;
+        CHECK_FALSE(ann.c->Expect(none, std::chrono::milliseconds(300)));
+        CHECK(Say(keeper, proto::ChatKind::All, 3, "", "/event christmas off").result == proto::ChatResult::Ok);
+        CHECK(Next<proto::ChatLine>(keeper).text == "event christmas off");
+        for (Player* p : {&keeper, &ann}) {
+            const auto off = Next<proto::WorldEvents>(*p);
+            CHECK(off.active.empty());
+            CHECK(off.started.empty());
+        }
+    }
+}
+
 TEST_CASE("Two game servers: friends made across servers: asked by name, both told, the refusals, and parted on both sides") {
     TestDatabase t;
     SKIP_WITHOUT_DATABASE(t);

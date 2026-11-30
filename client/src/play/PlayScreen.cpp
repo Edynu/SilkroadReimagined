@@ -980,6 +980,15 @@ void PlayScreen::HandleEvent(ScreenContext& context, game::TitleEvent& event) {
         clockDay_ = clock->day;
         if (world_) world_->SetClock(clockHours_, clockDay_);
         core::LogInfo("game: the world's clock day {} {:02}:{:02}", clock->day, clock->hour, clock->minute);
+    } else if (const auto* events = std::get_if<proto::WorldEvents>(&event)) {
+        // The world's seasonal events on (WorldEventProtocol.h): their decorations in the towns, at once, and in each next
+        // place's world.
+        std::string on;
+        for (const std::string& e : events->active) on += (on.empty() ? "" : ", ") + e;
+        if (events->active != worldEvents_ || !events->started.empty())
+            core::LogInfo("game: the world's events: {}{}", on.empty() ? "none" : on, events->started.empty() ? "" : " (" + events->started + " started)");
+        worldEvents_ = events->active;
+        if (world_) world_->SetDecorationSets(context, worldEvents_);
     } else if (const auto* weather = std::get_if<proto::WeatherNow>(&event)) {
         // The weather where it stands (its region's climate); the world eases into it over 5 s. Kept for the next
         // place's world too (a teleport makes a new one).
@@ -1409,6 +1418,7 @@ void PlayScreen::Arrive(ScreenContext& context, FrameSnapshot& snapshot) {
         return out;
     };
     world_->Enter(context);
+    world_->SetDecorationSets(context, worldEvents_); // the world's events' decorations, carried from place to place
     // The game clock: carried from the last place, else the client's own from 00:00 (--clock H for a run).
     if (clockHours_ < 0.0) clockHours_ = std::max(0.0, context.config.GetDouble("clock", 0.0));
     world_->SetClock(clockHours_, clockDay_);

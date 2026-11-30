@@ -1148,6 +1148,14 @@ INSERT INTO sr_bargain_lock (charid, until) SELECT charid, max(data1) FROM _time
     ON CONFLICT (charid) DO NOTHING;
 DELETE FROM _timedjob WHERE category = 100;
 )sql"},
+    // The world's seasonal events (ours: WorldEventProtocol.h): which are on, switched by a game master (/event NAME
+    // ON|OFF), read by every game server of the shard at its start and at each switch.
+    {31, R"sql(
+CREATE TABLE IF NOT EXISTS sr_world_events (
+    name varchar(32) PRIMARY KEY, active boolean NOT NULL DEFAULT false, changed timestamp NOT NULL DEFAULT localtimestamp,
+    changedby varchar(64) NOT NULL DEFAULT ''
+);
+)sql"},
 };
 
 

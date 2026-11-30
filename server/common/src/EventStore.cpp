@@ -94,4 +94,24 @@ int FlagEventParticipantCount(Database& db, std::int64_t jid) {
     return r.Ok() && r.Rows() == 1 ? int(r.Int(0, 0)) : 0;
 }
 
+bool LoadWorldEvents(Database& db, std::vector<std::string>& active, std::string& error) {
+    active.clear();
+    const QueryResult r = db.Query("SELECT name FROM sr_world_events WHERE active ORDER BY name");
+    if (!r.Ok()) {
+        error = r.Error();
+        return false;
+    }
+    for (int i = 0; i < r.Rows(); ++i) active.push_back(r.Text(i, 0));
+    return true;
+}
+
+bool SetWorldEvent(Database& db, const std::string& name, bool active, const std::string& by, std::string& error) {
+    const QueryResult r = db.Query("INSERT INTO sr_world_events (name, active, changed, changedby) VALUES ($1, $2 <> 0, localtimestamp, $3) "
+                                   "ON CONFLICT (name) DO UPDATE SET active = EXCLUDED.active, changed = EXCLUDED.changed, "
+                                   "changedby = EXCLUDED.changedby",
+                                   {name, active ? 1 : 0, by.substr(0, 64)});
+    if (!r.Ok()) error = r.Error();
+    return r.Ok();
+}
+
 } // namespace sr::server

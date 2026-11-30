@@ -16,6 +16,7 @@ add_executable(sr_tests
     TextureTests.cpp
     ModelTests.cpp
     WorldGridTests.cpp
+    DecorationTests.cpp
     UiLayoutTests.cpp
     IntroScriptTests.cpp
     GameDataTableTests.cpp

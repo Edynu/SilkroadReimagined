@@ -4,8 +4,11 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <string>
+#include <unordered_map>
 
 #include "sr/core/Log.h"
+#include "sr/core/Path.h"
 #include "sr/core/Trace.h"
 #include "world/AttachedEffects.h"
 #include "world/CameraCollision.h"
@@ -149,60 +152,125 @@ void WorldStreamer::Place(gfx::AssetStore& assets, Region& region, std::vector<W
             region.objects.push_back(placed->second.object);
             continue;
         }
-        auto model = models_.find(p.objectId);
-        if (model == models_.end()) {
-            const auto entry = objects_->find(p.objectId);
-            if (entry == objects_->end()) {
-                ++unknownObjects_;
-                continue;
-            }
-            const int ring = std::max(std::abs(region.x - originX_), std::abs(region.y - originY_));
-            model = models_.emplace(p.objectId, ObjectModel{assets.RequestModel(entry->second.path, ring + 1), 0}).first;
-        }
-        ++model->second.uses;
         const float x = static_cast<float>((p.regionId & 0xFF) - originX_) * assets::kRegionSize + p.position[0];
         const float z = static_cast<float>((p.regionId >> 8) - originY_) * assets::kRegionSize + p.position[2];
         // The map's yaw turns +X toward +Z.
         const float c = std::cos(p.yaw), s = std::sin(p.yaw);
-        WorldCommand cmd;
-        cmd.handle = NewHandle();
-        cmd.model = model->second.model;
-        cmd.world = {c, 0, -s, x, 0, 1, 0, p.position[1], s, 0, c, z};
-        commands.push_back(cmd);
-        placed_.emplace(key, Placed{cmd.handle, p.objectId, 1, cmd.model, cmd.world, {}});
-        camerasPending_.push_back(key);
-        if (effects_ != nullptr) effectsPending_.push_back(key);
-        if (animating_) animationsPending_.push_back(key);
-        region.keys.push_back(key);
-        region.objects.push_back(p.objectId);
+        PlaceInstance(assets, region, key, p.objectId, {c, 0, -s, x, 0, 1, 0, p.position[1], s, 0, c, z}, commands);
+    }
+    PlaceDecorations(assets, region, commands);
+}
+
+void WorldStreamer::PlaceInstance(gfx::AssetStore& assets, Region& region, std::uint32_t key, std::uint32_t object,
+                                  const std::array<float, 12>& world, std::vector<WorldCommand>& commands) {
+    auto model = models_.find(object);
+    if (model == models_.end()) {
+        const std::string* path = nullptr;
+        if (IsDecoration(object)) {
+            path = &decorationModels_[object - kDecorationBase];
+        } else if (objects_ != nullptr) {
+            if (const auto entry = objects_->find(object); entry != objects_->end()) path = &entry->second.path;
+        }
+        if (path == nullptr) {
+            ++unknownObjects_;
+            return;
+        }
+        const int ring = std::max(std::abs(region.x - originX_), std::abs(region.y - originY_));
+        model = models_.emplace(object, ObjectModel{assets.RequestModel(*path, ring + 1), 0}).first;
+    }
+    ++model->second.uses;
+    WorldCommand cmd;
+    cmd.handle = NewHandle();
+    cmd.model = model->second.model;
+    cmd.world = world;
+    commands.push_back(cmd);
+    placed_.emplace(key, Placed{cmd.handle, object, 1, cmd.model, cmd.world, {}});
+    camerasPending_.push_back(key);
+    if (effects_ != nullptr) effectsPending_.push_back(key);
+    if (animating_) animationsPending_.push_back(key);
+    region.keys.push_back(key);
+    region.objects.push_back(object);
+}
+
+// The decorations the region owns (each listed by its own region alone), as its map objects.
+void WorldStreamer::PlaceDecorations(gfx::AssetStore& assets, Region& region, std::vector<WorldCommand>& commands) {
+    if (!decorations_) return;
+    const auto it = decorationsByRegion_.find(assets::RegionId(region.x, region.y));
+    if (it == decorationsByRegion_.end()) return;
+    for (const std::uint32_t i : it->second) {
+        const assets::Decoration& d = (*decorations_)[i];
+        const float x = static_cast<float>(region.x - originX_) * assets::kRegionSize + d.position[0];
+        const float z = static_cast<float>(region.y - originY_) * assets::kRegionSize + d.position[2];
+        const float c = std::cos(d.yaw) * d.scale, s = std::sin(d.yaw) * d.scale;
+        PlaceInstance(assets, region, kDecorationBase | i, decorationModelOf_[i],
+                      {c, 0, -s, x, 0, d.scale, 0, d.position[1], s, 0, c, z}, commands);
     }
 }
 
-void WorldStreamer::Unplace(gfx::AssetStore& assets, Region& region, std::vector<WorldCommand>& commands) {
-    for (std::uint32_t key : region.keys) {
-        const auto placed = placed_.find(key);
-        if (placed == placed_.end() || --placed->second.uses > 0) continue; // another region still lists it
-        WorldCommand c;
-        c.kind = WorldCommand::Kind::Remove;
-        c.handle = placed->second.handle;
-        commands.push_back(c);
-        FreeHandle(placed->second.handle);
-        if (effects_ != nullptr) StopAttachedEffects(*effects_, placed->second.effects);
-        if (const std::int32_t at = placed->second.camera; at >= 0) {
-            // Out of the list: the last one moved into its place.
-            if (static_cast<std::size_t>(at) + 1 != cameras_.size()) {
-                cameras_[static_cast<std::size_t>(at)] = std::move(cameras_.back());
-                if (const auto moved = placed_.find(cameras_[static_cast<std::size_t>(at)].key); moved != placed_.end()) moved->second.camera = at;
-            }
-            cameras_.pop_back();
-        }
-        StopAnimation(assets, key);
-        if (const auto it = models_.find(placed->second.object); it != models_.end() && --it->second.uses == 0) {
-            assets.Release(it->second.model);
-            models_.erase(it);
-        }
-        placed_.erase(placed);
+void WorldStreamer::SetDecorations(gfx::AssetStore& assets, std::shared_ptr<const std::vector<assets::Decoration>> decorations,
+                                   std::vector<WorldCommand>& commands) {
+    // The old ones out of the placed regions.
+    for (auto& [id, r] : regions_) {
+        for (const std::uint32_t key : r.keys)
+            if (IsDecoration(key)) UnplaceKey(assets, key, commands);
+        std::erase_if(r.keys, IsDecoration);
+        std::erase_if(r.objects, IsDecoration);
     }
+    decorations_.reset();
+    decorationsByRegion_.clear();
+    decorationModelOf_.clear();
+    decorationModels_.clear();
+    if (!decorations || decorations->empty()) return;
+    std::size_t count = decorations->size();
+    if (count > 0x10000) {
+        core::LogWarning("world: {} decorations, the first 65,536 placed", count);
+        count = 0x10000;
+    }
+    std::unordered_map<std::string, std::uint32_t> byPath;
+    for (std::uint32_t i = 0; i < count; ++i) {
+        const assets::Decoration& d = (*decorations)[i];
+        auto [at, added] = byPath.emplace(core::NormalizeAssetPath(d.model), 0u);
+        if (added) {
+            at->second = kDecorationBase + static_cast<std::uint32_t>(decorationModels_.size());
+            decorationModels_.push_back(d.model);
+        }
+        decorationModelOf_.push_back(at->second);
+        decorationsByRegion_[d.regionId].push_back(i);
+    }
+    decorations_ = std::move(decorations);
+    // The new ones into the regions placed already.
+    for (auto& [id, r] : regions_)
+        if (r.placed && assets.State(r.id) == gfx::AssetState::Resident) PlaceDecorations(assets, r, commands);
+    core::LogInfo("world: {} decorations of {} models in {} regions", count, decorationModels_.size(), decorationsByRegion_.size());
+}
+
+void WorldStreamer::UnplaceKey(gfx::AssetStore& assets, std::uint32_t key, std::vector<WorldCommand>& commands) {
+    const auto placed = placed_.find(key);
+    if (placed == placed_.end() || --placed->second.uses > 0) return; // another region still lists it
+    WorldCommand c;
+    c.kind = WorldCommand::Kind::Remove;
+    c.handle = placed->second.handle;
+    commands.push_back(c);
+    FreeHandle(placed->second.handle);
+    if (effects_ != nullptr) StopAttachedEffects(*effects_, placed->second.effects);
+    if (const std::int32_t at = placed->second.camera; at >= 0) {
+        // Out of the list: the last one moved into its place.
+        if (static_cast<std::size_t>(at) + 1 != cameras_.size()) {
+            cameras_[static_cast<std::size_t>(at)] = std::move(cameras_.back());
+            if (const auto moved = placed_.find(cameras_[static_cast<std::size_t>(at)].key); moved != placed_.end()) moved->second.camera = at;
+        }
+        cameras_.pop_back();
+    }
+    StopAnimation(assets, key);
+    if (const auto it = models_.find(placed->second.object); it != models_.end() && --it->second.uses == 0) {
+        assets.Release(it->second.model);
+        models_.erase(it);
+    }
+    placed_.erase(placed);
+}
+
+void WorldStreamer::Unplace(gfx::AssetStore& assets, Region& region, std::vector<WorldCommand>& commands) {
+    for (std::uint32_t key : region.keys) UnplaceKey(assets, key, commands);
     region.keys.clear();
     region.objects.clear();
     region.placed = false;
@@ -393,6 +461,7 @@ WorldStreamer::Stats WorldStreamer::GetStats(const gfx::AssetStore& assets) cons
     for (const auto& [id, r] : regions_) {
         s.resident += assets.IsResident(r.id) ? 1 : 0;
         s.placements += r.keys.size();
+        s.decorations += static_cast<std::size_t>(std::count_if(r.keys.begin(), r.keys.end(), IsDecoration));
     }
     s.instances = placed_.size();
     s.objects = models_.size();

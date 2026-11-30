@@ -105,6 +105,15 @@ void WorldScreen::Enter(ScreenContext& context) {
                                   (static_cast<float>(fy - originY_) + 0.5f) * assets::kRegionSize);
         flightSpeed_ = static_cast<float>(context.config.GetDouble("flight-speed", 150.0));
     }
+    if (const std::string sets = context.config.GetString("decorations", ""); !backdrop_ && !sets.empty()) {
+        std::vector<std::string> names;
+        for (std::size_t at = 0; at <= sets.size();) {
+            const std::size_t comma = std::min(sets.find(',', at), sets.size());
+            if (comma > at) names.emplace_back(sets.substr(at, comma - at));
+            at = comma + 1;
+        }
+        SetDecorationSets(context, std::move(names));
+    }
     indexes_ = std::make_shared<Indexes>();
     navLoader_ = std::make_unique<game::NavLoader>(context.files, context.jobs);
     effects_.Init(context.assets, context.files, context.jobs);
@@ -2046,6 +2055,11 @@ void WorldScreen::Update(ScreenContext& context, FrameSnapshot& snapshot) {
     const glm::vec3 position(camera_.targetX, camera_.targetY, camera_.targetZ);
     const glm::vec3 velocity = context.dt > 0 ? (position - lastCamera_) / static_cast<float>(context.dt) : glm::vec3(0.0f);
     lastCamera_ = position;
+    if (decorationLoad_ && decorationLoad_->ready.load(std::memory_order_acquire)) {
+        auto list = std::make_shared<const std::vector<assets::Decoration>>(std::move(decorationLoad_->list));
+        decorationLoad_.reset();
+        streamer_.SetDecorations(context.assets, std::move(list), snapshot.worldCommands);
+    }
     if (dungeon_) {
         // The dungeon: its navigation from the loader, the blocks of the focus's floor (else the camera's).
         navLoader_->Update(navWorld_);
@@ -2157,6 +2171,42 @@ void WorldScreen::Update(ScreenContext& context, FrameSnapshot& snapshot) {
         ImGui::End();
         snapshot.drawImgui = true;
     }
+}
+
+void WorldScreen::SetDecorationSets(ScreenContext& context, std::vector<std::string> sets) {
+    std::sort(sets.begin(), sets.end());
+    sets.erase(std::unique(sets.begin(), sets.end()), sets.end());
+    if (sets == decorationSets_) return;
+    decorationSets_ = sets;
+    auto load = std::make_shared<DecorationLoad>();
+    decorationLoad_ = load; // an earlier one still reading is dropped when it ends
+    context.jobs.Run(
+        [load, sets = std::move(sets), files = &context.files] {
+            SR_ZONE("world: decorations");
+            for (const std::string& set : sets) {
+                const std::string path = assets::DecorationSetPath(set);
+                if (path.empty()) {
+                    core::LogWarning("world: decorations: \"{}\" is no set's name", set);
+                    continue;
+                }
+                const auto file = files->Read(path);
+                if (!file) {
+                    core::LogWarning("world: decorations: {} is in none of the content packs", path);
+                    continue;
+                }
+                const auto bytes = file->Bytes();
+                std::vector<assets::Decoration> list;
+                std::string error;
+                if (!assets::DecodeDecorations(std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()), list, error)) {
+                    core::LogWarning("world: decorations: {}: {}", path, error);
+                    continue;
+                }
+                core::LogInfo("world: decorations: {} ({} objects)", set, list.size());
+                load->list.insert(load->list.end(), std::make_move_iterator(list.begin()), std::make_move_iterator(list.end()));
+            }
+            load->ready.store(true, std::memory_order_release);
+        },
+        core::JobPriority::Streaming);
 }
 
 } // namespace sr::client

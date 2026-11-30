@@ -37,6 +37,7 @@
 #include "sr/game/Skills.h"
 #include "sr/game/Storage.h"
 #include "sr/game/LobbyProtocol.h"
+#include "sr/game/WorldEventProtocol.h"
 #include "sr/game/WorldProtocol.h"
 #include "sr/game/StallProtocol.h"
 #include "sr/game/BetaQuests.h"
@@ -227,6 +228,8 @@ struct GameServer::State : SkillHost, PartyHost, GuildHost, FortressHost, Commun
         bool inTemples = false;
         // The weather it was last told (proto::WeatherNow, as game::ClimateWeather::Packed); 0 none yet.
         std::uint16_t weatherSent = 0;
+        // Told the world's events on (proto::WorldEvents) since it came into this server's world.
+        bool worldEventsTold = false;
         // When it is next told the world's clock (proto::WorldClock); none yet: its place in the round is given at its first tick.
         std::chrono::steady_clock::time_point clockNext{};
         // Its account's trade and chat punishments (loaded at the entry; RestrictionOf, Restricted).
@@ -5419,6 +5422,50 @@ struct GameServer::State : SkillHost, PartyHost, GuildHost, FortressHost, Commun
             p.clockNext = now + std::chrono::seconds(600);
             TellClock(peerId);
         }
+    }
+    // --- The world's seasonal events (WorldEventProtocol.h; ours): which are on, kept in the shard's sr_world_events and
+    // switched by a GM (/event NAME ON|OFF) on any game server; every one follows over sr_worldevents_<shard> (the bus
+    // brings a switch back to the server that made it too). A player is told at its entry, everyone at a switch.
+    std::vector<std::string> worldEvents; // on, sorted
+    std::string worldEventChannel;
+    void TellWorldEvents(std::uint64_t peerId, PlayerWorld& p, const std::string& started) {
+        p.worldEventsTold = true;
+        if (Peer* peer = peers->Find(peerId)) SendMessage(*peer->connection, proto::WorldEvents{worldEvents, started});
+    }
+    void TickWorldEvents() {
+        for (auto& [peerId, p] : players) {
+            if (p.entity != 0 && !p.worldEventsTold) TellWorldEvents(peerId, p, {});
+        }
+    }
+    // A switch made (here or on another server: "NAME\tON" / "NAME\tOFF").
+    void WorldEventBusMessage(const std::string& payload) {
+        const std::size_t tab = payload.find('\t');
+        if (tab == std::string::npos) return;
+        const std::string name = payload.substr(0, tab);
+        const bool on = payload.substr(tab + 1) == "ON";
+        if (!proto::IsWorldEventName(name)) return;
+        const auto at = std::lower_bound(worldEvents.begin(), worldEvents.end(), name);
+        const bool was = at != worldEvents.end() && *at == name;
+        if (on == was) return;
+        if (on) worldEvents.insert(at, name);
+        else worldEvents.erase(at);
+        core::LogInfo("{}: the world's event {} {}", config.name, name, on ? "on" : "off");
+        for (auto& [peerId, p] : players) {
+            if (p.entity != 0) TellWorldEvents(peerId, p, on ? name : std::string());
+        }
+    }
+    // A GM's switch: kept in the shard, then every game server told (without the shard's bus, only this one).
+    void SwitchWorldEvent(const std::string& name, bool on, const std::string& by) {
+        database.Submit([this, name, on, by, channel = worldEventChannel](Database& db) {
+            std::string error;
+            if (!SetWorldEvent(db, name, on, by, error)) {
+                core::LogWarning("{}: the world's event {}: {}", config.name, name, error);
+                return;
+            }
+            const std::string payload = name + (on ? "\tON" : "\tOFF");
+            if (!channel.empty()) Notify(db, channel, payload);
+            else completions->Post([this, payload] { WorldEventBusMessage(payload); });
+        });
     }
     // A GM's hour (the original keeps the minute and the day): every player here told at once.
     void SetGameHour(int hour) {
@@ -11287,7 +11334,27 @@ struct GameServer::State : SkillHost, PartyHost, GuildHost, FortressHost, Commun
             return "commands: /notice TEXT, /kick NAME, /online, /where NAME, /give CODENAME [COUNT] [NAME], /quest done CODENAME [NAME], /academy rank, "
                    "/siege STARTREQ|ENDREQ|STARTWAR|ENDWAR|STARTTAX|ENDTAX, /flagworld OPEN|START|END|CANCEL, /arena OPEN [MODE]|START|END|CANCEL, "
                    "/roc OPEN|SHUT|END|BREAK, /qin OPEN|SHUT|END, /temple OPEN|CLOSE 9|10|11, /temple REP ANUBIS|HAROERIS TRADER|THIEF N, "
-                   "/gametime HOUR";
+                   "/gametime HOUR, /event [NAME ON|OFF]";
+        }
+        if (command == "/event") {
+            // The world's seasonal events (ours; WorldEventProtocol.h): /event lists those on, /event NAME ON|OFF switches
+            // one on every game server of the shard.
+            const std::size_t space = rest.find(' ');
+            std::string name = rest.substr(0, space), what = space == std::string::npos ? std::string() : rest.substr(space + 1);
+            for (char& c : name) c = char(std::tolower(static_cast<unsigned char>(c)));
+            for (char& c : what) c = char(std::toupper(static_cast<unsigned char>(c)));
+            while (!what.empty() && what.back() == ' ') what.pop_back();
+            if (name.empty()) {
+                std::string on;
+                for (const std::string& e : worldEvents) on += (on.empty() ? "" : ", ") + e;
+                return on.empty() ? "no event is on" : "events on: " + on;
+            }
+            std::string names;
+            for (const std::string_view e : proto::kWorldEventNames) names += (names.empty() ? "" : ", ") + std::string(e);
+            if (!proto::IsWorldEventName(name) || (what != "ON" && what != "OFF")) return "/event NAME ON|OFF (events: " + names + ")";
+            core::LogInfo("{}: {} switches the world's event {} {}", config.name, by, name, what);
+            SwitchWorldEvent(name, what == "ON", by);
+            return "event " + name + (what == "ON" ? " on" : " off");
         }
         if (command == "/temple") {
             // The job temples' developer switches (ours): OPEN|CLOSE 9|10|11, REP ANUBIS|HAROERIS TRADER|THIEF N.
@@ -13701,6 +13768,13 @@ bool GameServer::Start(const GameServerConfig& config, std::string& error) {
         }
         // The guild storages this server held when it last stopped are free again.
         ReleaseServerGuildStorageLocks(*db, config.id);
+        // The world's seasonal events on (WorldEventProtocol.h): a name this build does not know stays off.
+        if (!LoadWorldEvents(*db, state->worldEvents, error)) {
+            core::LogWarning("{}: the world's events: {}", config.name, error);
+            error.clear();
+        }
+        std::erase_if(state->worldEvents, [](const std::string& name) { return !proto::IsWorldEventName(name); });
+        for (const std::string& name : state->worldEvents) core::LogInfo("{}: the world's event {} is on", config.name, name);
         if (config.shardBus) {
             // The shard's other game servers: their guild changes, who of theirs is online.
             state->busChannel = "sr_guilds_" + config.shardSchema;
@@ -13722,6 +13796,7 @@ bool GameServer::Start(const GameServerConfig& config, std::string& error) {
             state->uniqueChannel = "sr_uniques_" + config.shardSchema;
             state->rocChannel = "sr_roc_" + config.shardSchema;
             state->clockChannel = "sr_clock_" + config.shardSchema;
+            state->worldEventChannel = "sr_worldevents_" + config.shardSchema;
             state->qinChannel = "sr_qin_" + config.shardSchema;
             state->templeChannel = "sr_temples_" + config.shardSchema;
             if (state->stalls) state->stallChannel = "sr_stalls_" + config.shardSchema;
@@ -13740,7 +13815,7 @@ bool GameServer::Start(const GameServerConfig& config, std::string& error) {
                 (!state->instanceChannel.empty() && !state->busListener->Listen(state->instanceChannel)) ||
                 !state->busListener->Listen(state->adminChannel) || !state->busListener->Listen(state->uniqueChannel) ||
                 !state->busListener->Listen(state->rocChannel) || !state->busListener->Listen(state->templeChannel) ||
-                !state->busListener->Listen(state->clockChannel) ||
+                !state->busListener->Listen(state->clockChannel) || !state->busListener->Listen(state->worldEventChannel) ||
                 !state->busListener->Listen(state->qinChannel)) {
                 error = "database: the shard's bus: LISTEN refused";
                 return false;
@@ -13840,6 +13915,7 @@ void GameServer::Poll(std::chrono::milliseconds wait) {
             if (n.channel == s.uniqueChannel) s.UniqueBusMessage(n.payload);
             if (n.channel == s.rocChannel) s.RocBusMessage(n.payload);
             if (n.channel == s.clockChannel) s.SetGameHour(std::atoi(n.payload.c_str()));
+            if (n.channel == s.worldEventChannel) s.WorldEventBusMessage(n.payload);
             if (n.channel == s.qinChannel) s.QinBusMessage(n.payload);
             if (n.channel == s.templeChannel) s.TempleBusMessage(n.payload);
             if (n.channel == s.fortressChannel && s.fortresses) s.fortresses->BusMessage(n.payload);
@@ -13910,6 +13986,7 @@ void GameServer::Poll(std::chrono::milliseconds wait) {
         s.TickTax(Clock::now());
         s.TickBargain(Clock::now());
         s.TickWeather(Clock::now());
+        s.TickWorldEvents();
         s.TickClock(Clock::now());
         s.TickPvp(Clock::now());
         s.parties->Tick(Clock::now());

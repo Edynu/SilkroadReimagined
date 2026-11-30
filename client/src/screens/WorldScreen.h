@@ -127,6 +127,11 @@ public:
         if (dungeon_) return dungeon_->Ready() && dungeon_->Error().empty() && dungeon_->CameraHit(*assets_, from, to, t);
         return streamer_.CameraHit(*assets_, from, to, t);
     }
+    // An event's decorations (sr/assets/Decorations.h): the sets named (e.g. "christmas"; none: all taken away), read
+    // from our content packs on a job, then placed with their regions; a later call replaces them, at once in the regions
+    // shown. The game screen names them from the server's message; --decorations SET[,SET] in a developer's run.
+    void SetDecorationSets(ScreenContext& context, std::vector<std::string> sets);
+    const std::vector<std::string>& DecorationSets() const { return decorationSets_; }
     // Every region the camera wants, and its objects, resident (or failed).
     bool Settled() const { return settled_; }
     // A dungeon is shown (the origin region is one); its region.
@@ -333,6 +338,13 @@ private:
         assets::EnvironmentData environment; // empty if it could not be read (logged)
     };
     std::shared_ptr<Indexes> indexes_;
+    // The decoration sets asked for last, and their lists while a job reads them.
+    struct DecorationLoad {
+        std::atomic<bool> ready{false};
+        std::vector<assets::Decoration> list;
+    };
+    std::vector<std::string> decorationSets_;
+    std::shared_ptr<DecorationLoad> decorationLoad_;
     std::optional<Backdrop> backdrop_;
     gfx::AssetStore* assets_ = nullptr; // a backdrop's, for the stage
     bool settled_ = false;

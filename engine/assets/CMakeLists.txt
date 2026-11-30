@@ -8,6 +8,7 @@ add_library(sr_assets STATIC
     src/CameraMesh.cpp
     src/Animation.cpp
     src/Terrain.cpp
+    src/Decorations.cpp
     src/NavMesh.cpp
     src/Dungeon.cpp
     src/WorldGrid.cpp
