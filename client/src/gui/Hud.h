@@ -106,6 +106,7 @@ struct HudRequest {
         WearAvatar,    // value: the bag's place of the avatar put on (into the avatar place of its kind)
         TakeOffAvatar, // value: the avatar place (into the bag's first free place)
         UseSkill,      // value: the skill (a right click on a learned one in the S window), used as a quick slot's
+        Deselect,      // the target window's close button (ours: the selection goes with it, its circle too)
     };
     Kind kind;
     int value = 0;

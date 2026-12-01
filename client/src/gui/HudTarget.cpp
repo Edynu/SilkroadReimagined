@@ -254,9 +254,11 @@ bool TargetWindow::OnNotice(const ui::Notice& notice) {
         }
         return true;
     }
-    // The close button hides the window; the selection stays.
+    // The close button hides the window and drops the selection, its circle too (ours, the user's call 2026-12-01: the
+    // original's close only hides the window and keeps the selection and its circle under the target).
     if (notice.kind == ui::Notice::Kind::Clicked && notice.control == kClose && notice.source != nullptr && notice.source->parent() == this) {
         visible = false;
+        if (context_.hud != nullptr) context_.hud->Request({HudRequest::Kind::Deselect});
         return true;
     }
     return false;

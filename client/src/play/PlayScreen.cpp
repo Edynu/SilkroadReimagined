@@ -3883,6 +3883,9 @@ void PlayScreen::HudRequests(ScreenContext& context) {
             player_.target = t;
             break;
         }
+        case HudRequest::Kind::Deselect:
+            player_.target = {}; // the target window's close: nothing selected, no circle (ours)
+            break;
         default:
             PartyRequest(r); // the party's (PlayParty.cpp); the game's other actions come with their features
             break;

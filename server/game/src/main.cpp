@@ -728,6 +728,7 @@ int main(int argc, char** argv) {
             std::vector<server::NpcHeading> headingRows;
             const char* headingSource = "the database's nests";
             if (!reference || !server::NpcHeadings(*referenceDb, headingRows, error)) {
+                if (reference) core::LogWarning("SroGame: the NPCs' headings from the database: {}", error);
                 headingSource = "npc_headings.tsv";
                 headingRows.clear();
                 if (std::ifstream in(c.GetString("npc-headings", "npc_headings.tsv")); in) {
