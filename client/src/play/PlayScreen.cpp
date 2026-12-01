@@ -1357,6 +1357,7 @@ void PlayScreen::Arrive(ScreenContext& context, FrameSnapshot& snapshot) {
         world_.reset();
     }
     slots_.clear();
+    rides_.clear();
     slotUsed_.assign(kSlots, false);
     showers_.clear(); // their slots and models went with the old world
     stageProps_.clear();
@@ -1379,7 +1380,17 @@ void PlayScreen::Arrive(ScreenContext& context, FrameSnapshot& snapshot) {
         if (myJob) entityJobs_[view_.Self()] = *myJob;
         jobChanges_.clear();
     }
+    // Its own states (a burn, a poison, ...) came again with the entry (before this, in the same frame): kept under its
+    // new entity, their loops to come again on its new slot (the user's report 2026-12-01: the damage went on, the icons
+    // were gone).
+    std::optional<Afflicted> ownStates;
+    if (const auto it = afflicted_.find(view_.Self()); it != afflicted_.end()) ownStates = std::move(it->second);
     ForgetEntities();
+    if (ownStates) {
+        ownStates->loops.clear(); // their effects went with the old world
+        ownStates->slot = StageEffects::kNone;
+        afflicted_[view_.Self()] = std::move(*ownStates);
+    }
     autoRun_ = false;
     shown_ = false;
     black_ = 1.0f;
@@ -1546,7 +1557,11 @@ bool PlayScreen::IsPlayer(const game::WorldView::Entity& e) const {
 bool PlayScreen::RayHitsEntity(float x, float y, float width, float height, std::uint32_t id, float& distance) const {
     // The model's box as it stands; one not on the stage is not drawn: not picked.
     const std::size_t slot = SlotOf(id);
-    return slot != StageEffects::kNone && world_->RayHitsStage(x, y, width, height, slot, distance);
+    if (slot == StageEffects::kNone) return false;
+    if (world_->RayHitsStage(x, y, width, height, slot, distance)) return true;
+    // A monster's ride is the monster's to click (Uruchi's dragon picks Uruchi).
+    const auto r = rides_.find(id);
+    return r != rides_.end() && world_->RayHitsStage(x, y, width, height, r->second.slot, distance);
 }
 
 std::uint32_t PlayScreen::NpcUnder(float x, float y, float width, float height, float* outDistance, bool* centre) const {
@@ -4002,6 +4017,8 @@ void PlayScreen::DrawNames(ScreenContext& context, ui::Painter& paint) {
             const int gap = row->level - int(player_.self.level);
             colour = ui::Argb(gap <= -7 ? 0xFF87D2FF : gap <= -4 ? 0xFFA5E0CE : gap <= 0 ? 0xFFFFFFFF : gap <= 5 ? 0xFFFFB387 : 0xFFFF8787);
             lift = 22.0f * MonsterScale(row, e.rarity);
+            // On its mount (Uruchi's dragon): its name over the rider up on the saddle.
+            if (glm::vec3 seat(0.0f); RideSeat(id, seat)) lift = lift * 0.6f + std::max(0.0f, seat.y - world_->OriginRelative(game::WorldView::Drawn(e, alpha)).y);
         } else if (e.kind == proto::EntityKind::Character) {
             colour = PlayerNameColour(id, e); // the PvP relations and states (PlayPk.cpp)
         }
@@ -4515,6 +4532,7 @@ void PlayScreen::PlaceWalkers(ScreenContext& context) {
         if (view_.Find(it->first) == nullptr && !vanishing_.contains(it->first)) {
             world_->ClearStage(it->second);
             slotUsed_[it->second] = false;
+            FreeRide(it->first);
             looks_.erase(it->first);
             motions_.erase(it->first);
             combatStance_.erase(it->first);
@@ -4557,6 +4575,7 @@ void PlayScreen::PlaceWalkers(ScreenContext& context) {
             if (!staged_.contains(it->first) && !vanishing_.contains(it->first)) {
                 world_->ClearStage(it->second);
                 slotUsed_[it->second] = false;
+                FreeRide(it->first);
                 appeared_.erase(it->first);
                 it = slots_.erase(it);
             } else {
@@ -4660,7 +4679,13 @@ void PlayScreen::PlaceWalkers(ScreenContext& context) {
                 motion.trail = 0;
                 motion.trailOn = -1.0;
             }
-            if (context.time >= motion.End()) {
+            // A monster walking again has ended its swing: the server holds it still while it swings and sets it after its
+            // target only then, so a clip longer than that hold (an archer's shot) would play on over the run, the monster
+            // sliding in its shooting pose (the user's report 2026-12-01). Only a walk begun after it stood (the stop the
+            // server sends with the swing may still be settling as the swing comes). A player's swing keeps going over a walk.
+            if (!e.moving) motion.stood = true;
+            const bool monsterWalks = e.moving && motion.stood && e.kind == proto::EntityKind::Monster && !motion.dash;
+            if (context.time >= motion.End() || monsterWalks) {
                 if (motion.trail != 0) world_->Effects().EndTrail(motion.trail);
                 motions_.erase(m);
             } else {
@@ -4773,6 +4798,8 @@ void PlayScreen::PlaceWalkers(ScreenContext& context) {
         }
         // Its flinch (P1): a one-shot the mixer averages with a swing's (half and half on its bones).
         if (const auto f = flinches_.find(id); f != flinches_.end()) look.flinch = f->second;
+        // A monster's ride (its mount, or a second model it stands with): staged first, the monster onto its saddle.
+        if (e.kind == proto::EntityKind::Monster) StageRide(id, e, look, at, yaw);
         world_->SetStage(slot->second, look, at.x, at.y, at.z, yaw);
         // Fading in as it appears, from transparent over 2 s, as the original's characters do (the player's own at once).
         float opacity = 1.0f;
@@ -4785,6 +4812,7 @@ void PlayScreen::PlaceWalkers(ScreenContext& context) {
         if (Hidden(id)) opacity = std::min(opacity, 0.45f);
         if (id == view_.Self()) opacity = std::min(opacity, ownFade_); // looking steeply up
         world_->SetStageOpacity(slot->second, opacity);
+        if (const auto r = rides_.find(id); r != rides_.end()) world_->SetStageOpacity(r->second.slot, opacity);
     }
     // The ones fading out: standing (or lying) where they were.
     for (const auto& [id, v] : vanishing_) {
@@ -4793,9 +4821,15 @@ void PlayScreen::PlaceWalkers(ScreenContext& context) {
         if (dressed == nullptr) continue;
         WorldScreen::StageLook look = *dressed;
         look.state = IsDead(v.entity) ? kDieLoop : kStand;
-        const glm::vec3 at = world_->OriginRelative(v.entity.position);
+        glm::vec3 at = world_->OriginRelative(v.entity.position);
+        const float fade = float(std::clamp(1.0 - (context.time - v.since) / kFadeOutSeconds, 0.0, 1.0));
+        // Its ride fades with it, the rider kept on its saddle.
+        if (v.entity.kind == proto::EntityKind::Monster) {
+            StageRide(id, v.entity, look, at, v.entity.yaw);
+            if (const auto r = rides_.find(id); r != rides_.end()) world_->SetStageOpacity(r->second.slot, fade);
+        }
         world_->SetStage(slot->second, look, at.x, at.y, at.z, v.entity.yaw);
-        world_->SetStageOpacity(slot->second, float(std::clamp(1.0 - (context.time - v.since) / kFadeOutSeconds, 0.0, 1.0)));
+        world_->SetStageOpacity(slot->second, fade);
     }
 }
 

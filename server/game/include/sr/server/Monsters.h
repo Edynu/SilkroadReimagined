@@ -344,6 +344,14 @@ public:
     void SetConditionalSkills(std::unordered_map<std::uint32_t, std::vector<ConditionalSkill>> skills);
     // A god's linked loot body still standing (0: none): the god dead, it is struck whole in the killer's name.
     std::uint32_t LinkedBody(std::uint32_t god) const;
+    // The world's hives' uniques now (a GM's /uniques): each one in being, its monster when its region is awake (entity,
+    // else 0: it waits at its nest's point for a player to come near).
+    struct UniqueNow {
+        std::uint32_t refObjId = 0;
+        std::uint32_t entity = 0;
+        game::proto::WorldPosition nest;
+    };
+    std::vector<UniqueNow> Uniques() const;
 
 private:
     struct State;

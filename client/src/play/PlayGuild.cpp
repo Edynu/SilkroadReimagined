@@ -542,6 +542,16 @@ void PlayScreen::GuildScript(ScreenContext& context) {
     } else if (verb == "reward-pick") {
         // reward-pick:ITEM: the open reward window's item of that codename chosen and taken.
         if (!PickQuestReward(hudContext_, arg)) core::LogWarning("game: --guild {}: no reward window with that item", step);
+    } else if (verb == "afflict") {
+        // afflict:KIND[,MS[,VALUE]]: a developer's state on the player itself (game::StateKind: 2 burn, 4 poison, ...; 20 s
+        // and a value of 10 by default; SroGame --dev-commands).
+        unsigned kind = proto::DevAfflict::kNoState, ms = 20000;
+        int value = 10;
+        if (std::sscanf(arg.c_str(), "%u,%u,%d", &kind, &ms, &value) >= 1 && kind < proto::DevAfflict::kNoState) {
+            session.SendGame(proto::DevAfflict::kId, proto::Encode(proto::DevAfflict{view_.Self(), std::uint8_t(kind), 1, ms, value, 0}));
+        } else {
+            core::LogWarning("game: --guild {}: expected afflict:KIND[,MS[,VALUE]]", step);
+        }
     } else if (verb == "exp") {
         // exp:N: a developer's experience (SroGame --dev-commands; a level reached for the quests given by level).
         session.SendGame(proto::DevExperience::kId, proto::Encode(proto::DevExperience{std::strtoull(arg.c_str(), nullptr, 10), 0}));

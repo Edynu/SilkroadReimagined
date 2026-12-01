@@ -64,6 +64,7 @@ static const uint kMaterialFoliage = 8;
 static const uint kMaterialBlended = 16;
 static const uint kMaterialWater = 64;
 static const uint kListsPerView = kBuckets * 2;
+static const float kEntityPoseMargin = 20.0; // world units (a character stands about 18 tall)
 
 uint CountOffset(uint view, uint list) { return view == 0 ? list * 4 : 64 + ((view - 1) * kListsPerView + list) * 4; }
 
@@ -124,6 +125,22 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
     const uint phase = (!entity && r1.w >= vk::RawBufferLoad<float>(c + 156, 4)) ? 1 : 0;
 
     const bool shadowCasters = vk::RawBufferLoad<uint>(c + 484, 4) != 0;
+    // An entity is seen or not as a whole: the sphere round all its parts' spheres, and a margin for the poses that carry a
+    // part far from where its bind pose holds it (a flying pet's body lifted above its wings' reach, a shield raised by the
+    // arm). Tested part by part, such a part's sphere left a close view while the part itself was still on the screen.
+    float3 entityCentre = float3(0.0, 0.0, 0.0);
+    float entityRadius = 0.0;
+    if (entity) {
+        float3 low = float3(1e30, 1e30, 1e30), high = float3(-1e30, -1e30, -1e30);
+        for (uint i = 0; i < meshCount; ++i) {
+            const float4 s = vk::RawBufferLoad<float4>(meshes + uint64_t(meshBase + i) * 64 + 32, 16);
+            const float3 at = float3(dot(r0.xyz, s.xyz) + r0.w, dot(r1.xyz, s.xyz) + r1.w, dot(r2.xyz, s.xyz) + r2.w);
+            low = min(low, at - s.w * scale);
+            high = max(high, at + s.w * scale);
+        }
+        entityCentre = (low + high) * 0.5;
+        entityRadius = length(high - low) * 0.5 + kEntityPoseMargin;
+    }
     uint offset = 0; // the next part with bones' vertices from the instance's base
     bool claimed = false;
     for (uint i = 0; i < meshCount; ++i) {
@@ -136,8 +153,8 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
         const uint material = vk::RawBufferLoad<uint>(m + 20, 4);
         if (shadowCasters && (material & kMaterialBlended) != 0) continue;
         const float4 sphere = vk::RawBufferLoad<float4>(m + 32, 16);
-        const float3 centre = float3(dot(r0.xyz, sphere.xyz) + r0.w, dot(r1.xyz, sphere.xyz) + r1.w, dot(r2.xyz, sphere.xyz) + r2.w);
-        const float radius = sphere.w * scale;
+        const float3 centre = entity ? entityCentre : float3(dot(r0.xyz, sphere.xyz) + r0.w, dot(r1.xyz, sphere.xyz) + r1.w, dot(r2.xyz, sphere.xyz) + r2.w);
+        const float radius = entity ? entityRadius : sphere.w * scale;
         const float minAngle = vk::RawBufferLoad<float>(c + 508, 4);
         if (minAngle > 0.0 && !entity && radius < minAngle * length(centre - vk::RawBufferLoad<float3>(c + 496, 4))) continue;
         uint seen = 0; // a bit per view whose frustum the part touches

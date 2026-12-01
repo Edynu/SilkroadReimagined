@@ -1416,6 +1416,12 @@ std::optional<World::Place> World::Where(std::uint32_t entity) const {
     return Place{it->second.position, it->second.yaw};
 }
 
+std::optional<float> World::TerrainHeight(const proto::WorldPosition& at) const {
+    float y = 0;
+    if (!s_->nav.TerrainHeight(at.region, at.x, at.z, y)) return std::nullopt;
+    return y;
+}
+
 std::uint32_t World::ModelOf(std::uint32_t entity) const {
     const auto it = s_->entities.find(entity);
     return it != s_->entities.end() ? it->second.summary.model : 0u;

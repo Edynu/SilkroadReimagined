@@ -412,6 +412,85 @@ TEST_CASE("Game server: a player whose world is still loading is untouchable: a 
     s.game.Stop();
 }
 
+TEST_CASE("Game server: an arrival stays untouchable its seconds after the world is in, a walk not ending it") {
+    // The user's call 2026-12-01: attacked by monsters at once after entering; a few seconds with no attack either way
+    // (arrival-untouchable-seconds; ours, the original has none after an ordinary entry).
+    TestDatabase t;
+    SKIP_WITHOUT_DATABASE(t);
+    ActionServer s(t);
+    s.config.devCommands = true;
+    s.config.freePvpSeconds = 0.3;
+    s.config.pkProhibited = true;
+    s.config.arrivalUntouchableSeconds = 1.5;
+    REQUIRE_MESSAGE(s.game.Start(s.config, s.error), s.error);
+    auto a = s.Make("Kite", 30, 1000);
+    auto b = s.Make("Crane", 30, 1040, 200, {}, false); // 200 of its health; its world in only when the test says so
+    const std::uint32_t ea = a.entered.entity, eb = b.entered.entity;
+    proto::EntityFreePvp f;
+    a.client->Send(proto::FreePvp{1});
+    REQUIRE(ExpectAbout(*a.client, ea, f));
+    REQUIRE(ExpectAbout(*a.client, ea, f));
+    b.client->Send(proto::FreePvp{2});
+    REQUIRE(ExpectAbout(*b.client, eb, f));
+    REQUIRE(ExpectAbout(*b.client, eb, f));
+    const auto strike = [&]() -> std::optional<std::uint32_t> {
+        proto::EntityDamaged d;
+        while (a.client->Expect(d, 100ms)) {
+        }
+        a.client->Send(proto::DevStrike{eb, 100});
+        const auto end = std::chrono::steady_clock::now() + 400ms;
+        while (std::chrono::steady_clock::now() < end) {
+            if (a.client->Expect(d, 100ms) && d.target == eb) return d.hp;
+        }
+        return std::nullopt;
+    };
+    const std::optional<std::uint32_t> loading = strike();
+    // Its world in, then a walk: neither ends the arrival's time; a strike meanwhile takes nothing.
+    b.client->Send(proto::WorldReady{});
+    b.client->Send(proto::MoveTo{{b.entered.position.region, 1060, 0, 1000}});
+    const auto ready = std::chrono::steady_clock::now();
+    const std::optional<std::uint32_t> arriving = strike();
+    CHECK(std::chrono::steady_clock::now() - ready < 1500ms);
+    // (Its natural recovery may give a few back meanwhile: every 4 s, under 1 % of its most.)
+    if (loading) CHECK(*loading >= 200);
+    if (arriving) CHECK(*arriving >= 200);
+    // Past its seconds: the next strike lands, a hundred off.
+    std::this_thread::sleep_until(ready + 1700ms);
+    const std::optional<std::uint32_t> after = strike();
+    REQUIRE(after.has_value());
+    const std::uint32_t before = arriving ? *arriving : loading ? *loading : 200;
+    CHECK(*after + 100 >= before);
+    CHECK(*after + 50 < before);
+    s.game.Stop();
+}
+
+TEST_CASE("Game server: a player's states go on through a teleport and are told again after its arrival") {
+    // The user's report 2026-12-01: poisoned or burning, a teleport kept the damage but the icon went.
+    TestDatabase t;
+    SKIP_WITHOUT_DATABASE(t);
+    ActionServer s(t);
+    s.config.devCommands = true;
+    REQUIRE_MESSAGE(s.game.Start(s.config, s.error), s.error);
+    auto a = s.Make("Viper", 30, 1000);
+    const std::uint32_t ea = a.entered.entity;
+    a.client->Send(proto::DevAfflict{ea, std::uint8_t(game::StateKind::Poison), 1, 30000, 5, 0});
+    proto::EntityStates states;
+    REQUIRE(ExpectAbout(*a.client, ea, states));
+    REQUIRE(states.states.size() == 1);
+    CHECK(states.states[0].kind == std::uint8_t(game::StateKind::Poison));
+    a.client->Send(proto::DevGotoPlace{a.entered.position.region, 1300.0f, 1000.0f});
+    proto::WorldEntered arrived;
+    REQUIRE(a.client->Expect(arrived));
+    REQUIRE(arrived.status == proto::WorldStatus::Ok);
+    // Its poison told again about its new entity, with the time it has left.
+    REQUIRE(ExpectAbout(*a.client, arrived.entity, states));
+    REQUIRE(states.states.size() == 1);
+    CHECK(states.states[0].kind == std::uint8_t(game::StateKind::Poison));
+    CHECK(states.states[0].ms > 20000);
+    CHECK(states.states[0].ms <= 30000);
+    s.game.Stop();
+}
+
 TEST_CASE("Game server: a knock-back on a player (the KB socket stone in free PvP): pushed away, no walk or skill till it stands (game files)") {
     TestDatabase t;
     SKIP_WITHOUT_DATABASE(t);

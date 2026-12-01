@@ -199,6 +199,8 @@ public:
     };
     // Where it is now (none: not in the world, or not placed yet).
     std::optional<Place> Where(std::uint32_t entity) const;
+    // The terrain's height under a point of the open world (none: a dungeon, or its region's navigation not held).
+    std::optional<float> TerrainHeight(const game::proto::WorldPosition& at) const;
     // Its characterdata model (0: not in the world).
     std::uint32_t ModelOf(std::uint32_t entity) const;
     bool Moving(std::uint32_t entity) const;

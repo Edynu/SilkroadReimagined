@@ -109,6 +109,12 @@ struct CharacterEffectInfo {
     std::array<float, 3> anchorOffset{};
     std::string blood; // hiteffect\<name>.efp, empty when none
     bool bringsRain = false; // col 11, bit 0 of its first value: rain falls while it is near (the original's event rain)
+    // Col 4: a second model the 1.188 client stands with it (its CICRide, made with the monster when the row names one):
+    // Uruchi's dragon, Tiger Girl's blue tiger, Tahomet's devil, Ishade's ice. Empty: none. Col 3, its kind: none (the
+    // ride turns with its rider, who sits on its saddle), RT_DUMMY or RT_FIXED (it keeps no turn of its own).
+    std::string ride;
+    enum class RideKind : std::uint8_t { Mount, Dummy, Fixed };
+    RideKind rideKind = RideKind::Mount;
 };
 
 // The .bsr state of an ANI_* name; -1 when unknown.

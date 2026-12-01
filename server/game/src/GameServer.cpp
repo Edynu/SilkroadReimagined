@@ -11284,7 +11284,7 @@ struct GameServer::State : SkillHost, PartyHost, GuildHost, FortressHost, Commun
             return it != byName.end() ? it->second : 0;
         };
         if (command == "/help" || command == "/?") {
-            return "commands: /notice TEXT, /kick NAME, /online, /where NAME, /give CODENAME [COUNT] [NAME], /quest done CODENAME [NAME], /academy rank, "
+            return "commands: /notice TEXT, /kick NAME, /online, /where NAME, /uniques, /gounique NAME, /give CODENAME [COUNT] [NAME], /quest done CODENAME [NAME], /academy rank, "
                    "/siege STARTREQ|ENDREQ|STARTWAR|ENDWAR|STARTTAX|ENDTAX, /flagworld OPEN|START|END|CANCEL, /arena OPEN [MODE]|START|END|CANCEL, "
                    "/roc OPEN|SHUT|END|BREAK, /qin OPEN|SHUT|END, /temple OPEN|CLOSE 9|10|11, /temple REP ANUBIS|HAROERIS TRADER|THIEF N, "
                    "/gametime HOUR";
@@ -11450,6 +11450,70 @@ struct GameServer::State : SkillHost, PartyHost, GuildHost, FortressHost, Commun
             if (!quests) return "no quests here";
             const int marked = quests->DevFinish(players[peerId].entity, code);
             return marked == 0 ? code + ": no such quest (or not played here)" : std::format("{}: {} marked finished for {}", code, marked, players[peerId].name);
+        }
+        if (command == "/uniques" || command == "/gounique") {
+            // Ours: the hives' uniques this server holds, to find them. /uniques: each one's name and where it stands (its
+            // region, x, y, z), the ground's height there and "UNDER THE GROUND" when it stands more than 2 below it; one
+            // asleep (no player near) waits at its nest's point. /gounique NAME (a part of its name or codename): the GM
+            // beside it, or, on neither list here, at its nest on whichever server holds it.
+            const auto nameOf = [&](std::uint32_t refObjId) {
+                const assets::ObjectRow* row = config.characters ? config.characters->Find(refObjId) : nullptr;
+                std::string name = row != nullptr ? TextName(row->nameKey) : std::string();
+                return name.empty() ? (row != nullptr ? row->codename : std::to_string(refObjId)) : name;
+            };
+            // Names compared without case or spaces ("tigergirl" finds Tiger Girl).
+            const auto lower = [](std::string s) {
+                std::erase(s, ' ');
+                for (char& c : s) c = char(std::tolower(static_cast<unsigned char>(c)));
+                return s;
+            };
+            const std::vector<Monsters::UniqueNow> here = monsters ? monsters->Uniques() : std::vector<Monsters::UniqueNow>{};
+            if (command == "/uniques") {
+                if (here.empty()) return "no unique on this server now";
+                std::string out = std::format("{} uniques here:", here.size());
+                for (const Monsters::UniqueNow& u : here) {
+                    const auto at = u.entity != 0 ? world->Where(u.entity) : std::nullopt;
+                    if (!at) {
+                        out += std::format(" {} asleep at its nest {} ({:.0f},{:.0f},{:.0f});", nameOf(u.refObjId), u.nest.region, u.nest.x, u.nest.y, u.nest.z);
+                        continue;
+                    }
+                    const proto::WorldPosition& p = at->position;
+                    const auto ground = world->TerrainHeight(p);
+                    out += std::format(" {} at {} ({:.0f},{:.0f},{:.0f})", nameOf(u.refObjId), p.region, p.x, p.y, p.z);
+                    if (ground) out += std::format(", ground {:.0f}{}", *ground, p.y < *ground - 2.0f ? " UNDER THE GROUND" : "");
+                    out += ";";
+                }
+                return out;
+            }
+            if (rest.empty()) return "/gounique NAME (a part of its name or codename; /uniques lists them)";
+            const std::uint64_t peerId = present(by);
+            Peer* peer = peerId != 0 ? peers->Find(peerId) : nullptr;
+            if (peer == nullptr || players[peerId].entity == 0) return "/gounique: from the game's chat only";
+            const std::string want = lower(rest);
+            const auto matches = [&](std::uint32_t refObjId) {
+                const assets::ObjectRow* row = config.characters ? config.characters->Find(refObjId) : nullptr;
+                return lower(nameOf(refObjId)).find(want) != std::string::npos || (row != nullptr && lower(row->codename).find(want) != std::string::npos);
+            };
+            for (const Monsters::UniqueNow& u : here) {
+                if (!matches(u.refObjId)) continue;
+                proto::WorldPosition to = u.nest;
+                if (const auto at = u.entity != 0 ? world->Where(u.entity) : std::nullopt) to = at->position;
+                to.x += 20.0f;
+                TravelTo(peerId, players[peerId], to, true);
+                return std::format("to {} at {} ({:.0f},{:.0f},{:.0f})", nameOf(u.refObjId), to.region, to.x - 20.0f, to.y, to.z);
+            }
+            // Not here: a unique's nest of the shard's, the first that matches. config.monsterNests holds only this server's
+            // half; the whole shard's are kept in devNests (--dev-commands).
+            for (const MonsterNest& n : devNests.empty() ? config.monsterNests : devNests) {
+                const assets::ObjectRow* row = config.characters ? config.characters->Find(n.refObjId) : nullptr;
+                if (row == nullptr || row->rarity != 3 || n.position.layer != 0 || !matches(n.refObjId) || !CanTravelTo(n.position.region)) continue;
+                proto::WorldPosition to = n.position;
+                to.x += 20.0f;
+                TravelTo(peerId, players[peerId], to, true);
+                return std::format("to a nest of {} at {} ({:.0f},{:.0f},{:.0f}); /uniques there tells where it stands", nameOf(n.refObjId), n.position.region,
+                                   n.position.x, n.position.y, n.position.z);
+            }
+            return rest + ": no such unique";
         }
         if (command == "/where") {
             // /where [NAME]: where that player (none: the GM) stands and faces, the heading in degrees as `beta-helpers`
@@ -13222,8 +13286,9 @@ struct GameServer::State : SkillHost, PartyHost, GuildHost, FortressHost, Commun
     }
 
     // The world loading on its client (an entry, a teleport): untouchable until it says the world is in, walks, or two
-    // minutes pass (a client that never says so is never untouchable long; meanwhile it strikes nobody either). The
-    // untouchable time it had already (a revival's 5 s, a match's) runs from the end.
+    // minutes pass (a client that never says so is never untouchable long; meanwhile it strikes nobody either). Then
+    // the arrival's untouchable time (config.arrivalUntouchableSeconds, ours) or the one it had already (a revival's 5 s,
+    // a match's), the longer, from the end.
     static constexpr Clock::duration kLoadingCap = std::chrono::minutes(2);
     void StartLoading(PlayerWorld& p) {
         const auto now = Clock::now();
@@ -13234,7 +13299,8 @@ struct GameServer::State : SkillHost, PartyHost, GuildHost, FortressHost, Commun
     void LoadingOver(PlayerWorld& p) {
         if (!p.loading) return;
         p.loading = false;
-        p.untouchableUntil = Clock::now() + p.untouchableAfterLoading;
+        const auto arrival = std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(config.arrivalUntouchableSeconds));
+        p.untouchableUntil = Clock::now() + std::max(p.untouchableAfterLoading, arrival);
         p.untouchableAfterLoading = {};
     }
 
@@ -13267,6 +13333,15 @@ struct GameServer::State : SkillHost, PartyHost, GuildHost, FortressHost, Commun
         entered.toldBuffs.clear();
         for (const auto& b : entered.combat.buffs) entered.toldBuffs.push_back(b.skill);
         if (entered.entity != 0) world->SetBuffs(entered.entity, entered.toldBuffs);
+        // Its states (a burn, a poison, ...) go on through a teleport (only a return to town clears them) and keep
+        // striking: told again as the buffs are (the entry cleared the client's icons; the user's report 2026-12-01: the
+        // damage went on with no icon), and kept for those it appears to.
+        if (entered.entity != 0 && !entered.combat.states.All().empty()) {
+            const auto now = Clock::now();
+            std::vector<proto::StateRecord> states = StateRecords(entered, now);
+            world->SetStates(entered.entity, states, now);
+            SendMessage(*peer.connection, proto::EntityStates{entered.entity, std::move(states)});
+        }
     }
 
     void Closed(Peer& peer) {

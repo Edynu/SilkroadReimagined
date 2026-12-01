@@ -1293,7 +1293,9 @@ void WorldScreen::UpdateCharacters(ScreenContext& context, FrameSnapshot& snapsh
         add.handle = p.handle;
         add.model = p.model;
         add.world = p.world;
-        add.paletteOffset = p.motion ? p.motion->paletteOffset : 0;
+        // Only a prop with its own motion is skinned (its palette slot); the rest draw as they are (an arrow in flight, a
+        // dropped item): an offset of 0 would pose them by whatever skeleton holds the palette's first slot.
+        add.paletteOffset = p.motion ? p.motion->paletteOffset : WorldCommand::kNoPalette;
         snapshot.worldCommands.push_back(add);
     };
     for (Prop& p : props_) {

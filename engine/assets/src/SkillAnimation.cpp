@@ -243,6 +243,11 @@ bool DecodeSkillAnimations(std::string_view text, std::unordered_map<std::string
                 info.anchorOffset = Vector(c[8]);
                 if (const std::string blood = FilePath(c[9]); !blood.empty()) info.blood = "hiteffect\\" + blood + ".efp";
                 if (c.size() > 11) info.bringsRain = (std::atoi(std::string(Trim(c[11].substr(0, c[11].find(',')))).c_str()) & 1) != 0;
+                info.ride = FilePath(c[4]);
+                const std::string_view kind = Trim(c[3]);
+                info.rideKind = kind == "RT_DUMMY"   ? CharacterEffectInfo::RideKind::Dummy
+                                : kind == "RT_FIXED" ? CharacterEffectInfo::RideKind::Fixed
+                                                     : CharacterEffectInfo::RideKind::Mount;
                 (*characters)[std::string(Trim(c[0]))] = std::move(info);
             }
             continue;

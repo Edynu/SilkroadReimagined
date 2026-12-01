@@ -31,6 +31,8 @@
 //   --level-cap N                     the highest level (default 110)
 //   --pk-prohibited                   the PK switch: no player attacks an innocent nor a hostile job (0x3025; free PvP and
 //                                     guild wars stay); off by default
+//   --arrival-untouchable-seconds S   after an entry or a teleport, untouchable S s from when its client shows the world
+//                                     (no attack either way; a walk does not end it); 5 by default, 0 none (ours)
 //   --beta-quests                     the beta quests (game/BetaQuests.h): a Beta Helper beside So-Ok in each town, ten
 //                                     quests of bound Seal of Sun weapons; --beta-helpers "REGION,X,Y,Z[,HEADING];..." its
 //                                     places instead; off by default
@@ -74,6 +76,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <map>
+#include <optional>
 #include <memory>
 #include <numbers>
 #include <set>
@@ -717,32 +720,61 @@ int main(int argc, char** argv) {
         std::vector<assets::NpcPosition> places;
         const auto file = fs.Read("server_dep\\silkroad\\textdata\\npcpos.txt");
         if (characters.Load(fs, error) && file && assets::DecodeNpcPositions(core::DecodeTextFile(file->Bytes()), places)) {
-            // Which way each faces (npcpos.txt has no column for it): npc_headings.tsv, written by
-            // tools/scripts/npc_headings.py, by codename, region and the place in tenths; a heading
-            // word turns from +x toward +z (65536 a full turn), our yaw from +z toward +x.
-            std::map<std::tuple<std::string, int, long long, long long, long long>, int> headings;
-            if (std::ifstream in(c.GetString("npc-headings", "npc_headings.tsv")); in) {
-                std::string code;
-                int region = 0, heading = 0;
-                long long x = 0, y = 0, z = 0;
-                for (std::string line; std::getline(in, line);) {
-                    if (line.empty() || line[0] == '#') continue;
-                    std::istringstream row(line);
-                    if (row >> code >> region >> x >> y >> z >> heading) headings[{code, region, x, y, z}] = heading;
+            // Which way each faces (npcpos.txt has no column for it): its nest's wInitialDir in the database's original
+            // tables (ReferenceData.cpp NpcHeadings), else npc_headings.tsv beside the exe (tools/scripts/npc_headings.py, the
+            // same rows from the export), by codename, region and the place in tenths; a heading word turns from +x toward +z
+            // (65536 a full turn), our yaw from +z toward +x. A placement the newer database moved (no row at its exact place)
+            // takes the nearest row of the same NPC in the same region within 100 units (the heading is the NPC's).
+            std::vector<server::NpcHeading> headingRows;
+            const char* headingSource = "the database's nests";
+            if (!reference || !server::NpcHeadings(*referenceDb, headingRows, error)) {
+                headingSource = "npc_headings.tsv";
+                headingRows.clear();
+                if (std::ifstream in(c.GetString("npc-headings", "npc_headings.tsv")); in) {
+                    server::NpcHeading h;
+                    for (std::string line; std::getline(in, line);) {
+                        if (line.empty() || line[0] == '#') continue;
+                        std::istringstream row(line);
+                        if (row >> h.codename >> h.region >> h.x10 >> h.y10 >> h.z10 >> h.heading) headingRows.push_back(h);
+                    }
                 }
             }
+            std::map<std::tuple<std::string, int, long long, long long, long long>, int> headings;
+            std::map<std::pair<std::string, int>, std::vector<const server::NpcHeading*>> headingsByNpc;
+            for (const server::NpcHeading& h : headingRows) {
+                headings.emplace(std::tuple{h.codename, h.region, h.x10, h.y10, h.z10}, h.heading);
+                headingsByNpc[{h.codename, h.region}].push_back(&h);
+            }
             const auto tenths = [](float v) { return std::llround(double(v) * 10.0); };
-            std::size_t turned = 0;
+            constexpr long long kHeadingSnap = 1000; // tenths, summed over x, y, z: 100 units
+            std::size_t turned = 0, snapped = 0;
             for (const assets::NpcPosition& p : places) {
                 const assets::ObjectRow* row = characters.Find(p.refObjId);
                 if (row == nullptr || row->typeId[1] != 2 || row->typeId[2] != 2) continue;
+                const long long x = tenths(p.x), y = tenths(p.y), z = tenths(p.z);
+                std::optional<int> heading;
+                if (const auto it = headings.find({row->codename, int(p.region), x, y, z}); it != headings.end()) {
+                    heading = it->second;
+                } else if (const auto near = headingsByNpc.find({row->codename, int(p.region)}); near != headingsByNpc.end()) {
+                    long long best = kHeadingSnap + 1;
+                    for (const server::NpcHeading* h : near->second) {
+                        const long long d = std::llabs(h->x10 - x) + std::llabs(h->y10 - y) + std::llabs(h->z10 - z);
+                        if (d < best) {
+                            best = d;
+                            heading = h->heading;
+                        }
+                    }
+                    if (heading) ++snapped;
+                }
                 float yaw = 0.0f;
-                if (const auto it = headings.find({row->codename, int(p.region), tenths(p.x), tenths(p.y), tenths(p.z)}); it != headings.end()) {
-                    yaw = float(std::numbers::pi / 2.0 - double(it->second) / 65536.0 * 2.0 * std::numbers::pi);
+                if (heading) {
+                    yaw = float(std::numbers::pi / 2.0 - double(*heading) / 65536.0 * 2.0 * std::numbers::pi);
                     ++turned;
                 }
                 config.npcs.push_back({p.refObjId, row->codename, {p.region, p.x, p.y, p.z}, yaw});
             }
+            core::LogInfo("SroGame: the NPCs' headings from {} ({} rows; {} placements moved in the database, taken from their nearest)",
+                          headingSource, headingRows.size(), snapped);
             // The Open Market's NPC (out of service in vSRO 1.188) at its nests when the market is on.
             if (config.openMarket) {
                 if (const assets::ObjectRow* row = characters.Find(game::openmarket::kNpcRefObjId)) {
@@ -776,7 +808,7 @@ int main(int argc, char** argv) {
                     core::LogInfo("SroGame: the beta quests are on: {} Beta Helpers", helpers.size());
                 }
             }
-            core::LogInfo("SroGame: {} NPCs, {} of them facing their way (npc_headings.tsv)", config.npcs.size(), turned);
+            core::LogInfo("SroGame: {} NPCs, {} of them facing their way", config.npcs.size(), turned);
             // The monsters' points (characterdata TID3 1), dungeons' too, with their policy
             // from monster_nests.tsv (tools/scripts/monster_nests.py) by codename, region and the
             // place in whole units; a point without one holds one peaceful monster.
@@ -1101,6 +1133,7 @@ int main(int argc, char** argv) {
     }
     config.pkProhibited = c.GetBool("pk-prohibited", false);
     config.guildMercenaries = c.GetBool("guild-mercenaries", false);
+    config.arrivalUntouchableSeconds = std::clamp(c.GetDouble("arrival-untouchable-seconds", 5.0), 0.0, 60.0);
     // What monsters drop: the database's original tables, or a file.
     if (rules->items) {
         auto drops = std::make_shared<server::DropTable>();

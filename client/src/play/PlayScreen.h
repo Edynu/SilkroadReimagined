@@ -207,6 +207,8 @@ private:
         // every kDashCopyStep units it covers, from
         // where the last was left.
         bool dash = false;
+        // A monster's swing: it has stood still since the swing began (a walk after that ends the swing; PlayScreen.cpp).
+        bool stood = false;
         std::string dashEffect;
         glm::vec3 dashLast{0.0f};
         bool dashStarted = false;
@@ -743,6 +745,21 @@ private:
     // Where a rider sits: its mount's saddle bone as last drawn, the mount's way; false: on foot (or its mount
     // not staged and posed yet).
     bool SeatOf(std::uint32_t rider, glm::vec3& at, float& yaw) const;
+    // A monster's ride (the 1.188 client's CICRide, made with the monster when its skilleffect.txt characterInfo row names
+    // a second model in col 4: Uruchi's dragon, Tiger Girl's blue tiger, Tahomet's and Devil Saytan's devils, Ishade's ice),
+    // staged in a walker slot of its own by the monster's entity, playing what the monster plays, where it stands: a mount
+    // (col 3 none) turned with it, its rider on its saddle; RT_DUMMY and RT_FIXED with no turn of their own (PlayCos.cpp).
+    struct MonsterRide {
+        std::size_t slot = 0;
+        bool mount = true;
+    };
+    std::unordered_map<std::uint32_t, MonsterRide> rides_;
+    // Stages the ride of monster `id` (none: nothing) with the monster's look, at its place `at` facing `yaw`; a mount's
+    // rider goes onto its saddle (`at` moved there).
+    void StageRide(std::uint32_t id, const game::WorldView::Entity& e, const WorldScreen::StageLook& look, glm::vec3& at, float yaw);
+    // Where a monster's mount holds it (its saddle, origin-relative); false: none.
+    bool RideSeat(std::uint32_t id, glm::vec3& seat) const;
+    void FreeRide(std::uint32_t id);
     std::uint32_t OwnMount() const;       // what carries the player (0: on foot)
     void CosRide(bool ride);              // the player's ride or transport: board or leave
     void CosDismiss();                    // send it away

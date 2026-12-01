@@ -457,4 +457,25 @@ bool NestRecords(Database& db, std::string& out, ReferenceCounts& counts, std::s
     return true;
 }
 
+bool NpcHeadings(Database& db, std::vector<NpcHeading>& out, std::string& error) {
+    QueryResult r = db.Query(
+        "SELECT o.codename128, n.nregiondbid, n.flocalposx, n.flocalposy, n.flocalposz, n.winitialdir "
+        "FROM tab_refnest n JOIN tab_reftactics t ON t.dwtacticsid = n.dwtacticsid JOIN _refobjcommon o ON o.id = t.dwobjid "
+        "WHERE o.typeid1 = 1 AND o.typeid2 = 2 AND o.typeid3 = 2 ORDER BY n.dwnestid");
+    if (!r.Ok()) {
+        error = r.Error();
+        return false;
+    }
+    const auto tenths = [](double v) { return std::llround(double(float(v)) * 10.0); };
+    std::set<std::tuple<std::string, int, long long, long long, long long>> seen;
+    out.clear();
+    for (int i = 0; i < r.Rows(); ++i) {
+        NpcHeading h{r.Text(i, 0), int(std::uint16_t(r.Int(i, 1))), tenths(r.Double(i, 2)), tenths(r.Double(i, 3)), tenths(r.Double(i, 4)),
+                     int(std::uint16_t(r.Int(i, 5)))};
+        if (!seen.insert({h.codename, h.region, h.x10, h.y10, h.z10}).second) continue;
+        out.push_back(std::move(h));
+    }
+    return true;
+}
+
 } // namespace sr::server

@@ -11,6 +11,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <numbers>
 
 #include <glm/glm.hpp>
 
@@ -220,6 +221,50 @@ bool PlayScreen::SeatOf(std::uint32_t rider, glm::vec3& at, float& yaw) const {
         }
     }
     return false; // its model is not in yet: on its feet meanwhile
+}
+
+void PlayScreen::StageRide(std::uint32_t id, const game::WorldView::Entity& e, const WorldScreen::StageLook& look, glm::vec3& at, float yaw) {
+    const assets::ObjectRow* row = tables_ ? tables_->characters.Find(e.look.model) : nullptr;
+    const assets::CharacterEffectInfo* info = row != nullptr ? tables_->skillAnimations.Character(row->codename) : nullptr;
+    if (info == nullptr || info->ride.empty()) return;
+    auto r = rides_.find(id);
+    if (r == rides_.end()) {
+        const auto walkers = slotUsed_.begin() + std::ptrdiff_t(std::min(kWalkerSlots, slotUsed_.size()));
+        const auto free = std::find(slotUsed_.begin(), walkers, false);
+        if (free == walkers) return; // no slot left: the monster alone
+        *free = true;
+        r = rides_.emplace(id, MonsterRide{std::size_t(free - slotUsed_.begin()), info->rideKind == assets::CharacterEffectInfo::RideKind::Mount}).first;
+    }
+    // Its own model playing the monster's state (the 1.188 client sets the ride's clips from its rider's), its size and
+    // colour; none of the monster's own touches (a weapon hidden, its spine aimed).
+    WorldScreen::StageLook ride = look;
+    ride.model = info->ride;
+    ride.volume.clear();
+    ride.hideWeapon = false;
+    ride.spine = glm::vec3(0.0f);
+    // A mount turns with its rider (CICRide's update, kind none); RT_DUMMY and RT_FIXED stand in their own axes (an
+    // unturned matrix: our yaw of a half turn, the models facing -z).
+    world_->SetStage(r->second.slot, ride, at.x, at.y, at.z, r->second.mount ? yaw : std::numbers::pi_v<float>);
+    if (!r->second.mount) return;
+    glm::mat4 saddle(1.0f);
+    if (world_->StageBone(r->second.slot, "saddle", saddle)) at = glm::vec3(saddle[3]);
+}
+
+bool PlayScreen::RideSeat(std::uint32_t id, glm::vec3& seat) const {
+    const auto r = rides_.find(id);
+    if (r == rides_.end() || !r->second.mount || !world_) return false;
+    glm::mat4 saddle(1.0f);
+    if (!world_->StageBone(r->second.slot, "saddle", saddle)) return false;
+    seat = glm::vec3(saddle[3]);
+    return true;
+}
+
+void PlayScreen::FreeRide(std::uint32_t id) {
+    const auto r = rides_.find(id);
+    if (r == rides_.end()) return;
+    if (world_) world_->ClearStage(r->second.slot);
+    if (r->second.slot < slotUsed_.size()) slotUsed_[r->second.slot] = false;
+    rides_.erase(r);
 }
 
 void PlayScreen::CosRide(bool ride) {

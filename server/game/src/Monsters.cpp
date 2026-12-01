@@ -606,18 +606,42 @@ struct Monsters::State {
         // A thief or hunter monster's look, rand % 256 at each spawn.
         const auto& t = nest.row->typeId;
         if (t[0] == 1 && t[1] == 2 && t[2] == 1 && (t[3] == 2 || t[3] == 3)) look.appearance = std::uint8_t(std::uniform_int_distribution<int>(0, 255)(random));
-        // A point in the spawn circle (even over its area); the nest's own point when a few miss the
-        // floor.
+        // A point in the spawn circle (even over its area) that a straight walk from the nest's own point reaches, on the
+        // floor that walk ends on; the nest's own point when a few miss (the original's respawn: a point counts only when
+        // the monster could walk straight to it from the nest's point). Without the walk a point was put on the surface
+        // nearest the nest's height: Lord Yarkan's nests on Niya's ruin, a radius of 1000, hatched him on the sand under
+        // the ruin, where the ruin's floor climbs 90 over the nest's height.
         const proto::FlatPosition centre = proto::ToFlat(nest.spec.position);
         std::uint32_t entity = 0;
         if (nest.spec.fixed) entity = world.AddStructure(look, nest.spec.position, nest.spec.yaw);
         for (int attempt = 0; attempt < 4 && entity == 0 && !nest.spec.fixed; ++attempt) {
-            const float r = nest.spec.spawnRadius * std::sqrt(Uniform(0.0f, 1.0f)), a = Uniform(0.0f, 2.0f * std::numbers::pi_v<float>);
-            proto::WorldPosition at = attempt == 3 ? nest.spec.position
-                                                   : proto::FromFlat({centre.x + r * std::sin(a), centre.z + r * std::cos(a)}, nest.spec.position.y);
+            proto::WorldPosition at = nest.spec.position;
+            if (attempt < 3 && nest.spec.spawnRadius > 0.0f) {
+                const float r = nest.spec.spawnRadius * std::sqrt(Uniform(0.0f, 1.0f)), a = Uniform(0.0f, 2.0f * std::numbers::pi_v<float>);
+                const proto::FlatPosition want{centre.x + r * std::sin(a), centre.z + r * std::cos(a)};
+                proto::WorldPosition aim = proto::FromFlat(want, nest.spec.position.y);
+                aim.layer = nest.spec.position.layer;
+                // No walk to be had (the nest's point off the navigation, a region not held): the point as it drops.
+                const auto end = world.WalkEnd(nest.spec.position, aim);
+                if (end) {
+                    const proto::FlatPosition reached = proto::ToFlat(*end);
+                    if (std::hypot(reached.x - want.x, reached.z - want.z) > 0.5) continue; // a wall or a cliff between
+                }
+                at = end ? *end : aim;
+            }
             entity = world.AddMonster(look, at, Uniform(-std::numbers::pi_v<float>, std::numbers::pi_v<float>));
         }
         if (entity == 0) return;
+        // A unique entering the world: where it stands against the terrain there (players found some under the ground).
+        if (nest.row->rarity == 3) {
+            if (const auto at = world.Where(entity)) {
+                const auto ground = world.TerrainHeight(at->position);
+                core::LogInfo("monsters: the unique {} stands at {} ({:.1f}, {:.1f}, {:.1f}); its nest at {:.1f}; terrain {}{}", nest.row->codename,
+                              at->position.region, at->position.x, at->position.y, at->position.z, nest.spec.position.y,
+                              ground ? std::format("{:.1f}", *ground) : std::string("none"),
+                              ground && at->position.y < *ground - 2.0f ? " - UNDER THE GROUND" : "");
+            }
+        }
         nest.alive.push_back(entity);
         ++nest.bodies;
         if (!nest.spec.respawn) --nest.left;
@@ -1567,6 +1591,25 @@ std::uint32_t Monsters::LinkedBody(std::uint32_t god) const {
 std::uint32_t Monsters::RefOf(std::uint32_t entity) const {
     const auto it = s_->monsters.find(entity);
     return it != s_->monsters.end() ? s_->nests[it->second.nest].spec.refObjId : 0u;
+}
+
+std::vector<Monsters::UniqueNow> Monsters::Uniques() const {
+    std::vector<UniqueNow> out;
+    for (const State::Hive& hive : s_->hives) {
+        if (hive.alive <= 0) continue;
+        for (const std::size_t n : hive.nests) {
+            const State::Nest& nest = s_->nests[n];
+            if (!nest.held) continue;
+            UniqueNow u;
+            u.refObjId = nest.spec.refObjId;
+            u.nest = nest.spec.position;
+            for (const std::uint32_t entity : nest.alive) {
+                if (const auto m = s_->monsters.find(entity); m != s_->monsters.end() && m->second.hp > 0) u.entity = entity;
+            }
+            out.push_back(u);
+        }
+    }
+    return out;
 }
 
 std::size_t Monsters::AddNest(const MonsterNest& spec) {
