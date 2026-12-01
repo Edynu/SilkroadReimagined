@@ -1435,6 +1435,9 @@ std::uint64_t SceneRenderer::FrameConstants(const SceneView& view, bool shadows,
             }
         }
     }
+    // An event's snow on the ground (ours: the winter event's towns), whatever the look.
+    constants.groundSnow = view.weather.groundSnow;
+    for (std::size_t i = 0; i < 8; ++i) constants.groundSnowMask[i / 4][int(i % 4)] = view.weather.groundSnowMask[i];
     if (waterCopy) {
         constants.waterCopy.x = float(device_->BindlessIndex(waterCopy_));
         constants.waterCopy.y = 1.0f;

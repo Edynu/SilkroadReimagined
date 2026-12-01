@@ -6,6 +6,7 @@
 // tested but not written, without fog; then the rain's ripples on water and the lightning's
 // screen flash. Render thread only.
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -23,6 +24,11 @@ struct WeatherView {
     glm::vec4 flash{1.0f, 1.0f, 1.0f, 0.0f}; // the flash's colour and alpha (none at (1, 1, 1, 0))
     // The ground under the weather (the Modern look's): x wetness, y snow lying, z rain falling now (0..1 each).
     glm::vec4 ground{0.0f};
+    // An event's snow on the ground (ours: the winter event's towns, whatever the look; FrameConstants::groundSnow): x its
+    // strength (0..1), y, z the mask's south-west region (origin-relative region indices); the mask 16 x 16 regions a bit
+    // each (row z, bit x across: bit z * 16 + x).
+    glm::vec4 groundSnow{0.0f};
+    std::array<std::uint32_t, 8> groundSnowMask{};
     bool Empty() const {
         return rain.empty() && snow[0].empty() && snow[1].empty() && ripples.empty() && !Flashing();
     }

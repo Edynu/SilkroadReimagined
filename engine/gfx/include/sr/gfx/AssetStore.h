@@ -66,8 +66,8 @@ constexpr std::uint32_t kMaterialAlphaTest = 1;
 constexpr std::uint32_t kMaterialNightLight = 2;
 // .bmt flag 1: two-sided, drawn without culling (the material state sets).
 constexpr std::uint32_t kMaterialTwoSided = 4;
-// Ours: a plant's leaves (a cut-out or blended part of a mesh under prim\mesh\nature\: not its trunk), which the Modern
-// foliage sway moves.
+// Ours: a plant's leaves (a cut-out or blended part of a mesh under prim\mesh\nature\, or of a tree kept with the
+// buildings: not its trunk), which the Modern foliage sway moves and the winter event's snow frosts.
 constexpr std::uint32_t kMaterialFoliage = 8;
 // The resource's always-on modifiers (assets::AmbientLook, "Object materials and texture
 // animation"): translucent, drawn blended after the solid parts (the blend in bits 8-15, the tint
@@ -94,6 +94,9 @@ constexpr float kOverSkinLift = 0.06f; // model units (a character stands about 
 // alpha masks a sphere map added onto its texture; with kMaterialEnvHighlight, spheremap_highlight, else spheremap_gray.
 constexpr std::uint32_t kMaterialEnvMap = 1u << 26;
 constexpr std::uint32_t kMaterialEnvHighlight = 1u << 27;
+// Ours: no snow lies on it (an event's snow, World.hlsl): the Christmas trees of our decorations (res\etc\x_mas\'s trees),
+// dressed as they are.
+constexpr std::uint32_t kMaterialNoSnow = 1u << 28;
 // Blended parts: bits 8-11 the source factor, 12-15 the destination factor (D3DBLEND numbers),
 // 16-23 the tint x 100.
 constexpr std::uint32_t kMaterialBlendShift = 8;

@@ -8,6 +8,7 @@
 #include <unordered_map>
 
 #include "sr/assets/GameData.h"
+#include "sr/game/WinterEvent.h"
 #include "sr/game/FlagView.h"
 #include "sr/core/Log.h"
 #include "sr/game/EventProtocol.h"
@@ -74,6 +75,50 @@ struct FlagWorlds::State {
     const assets::CharacterTable* characters;
     FlagWorldConfig config;
     std::mt19937 random;
+    bool winterOn = false, winterPine = true; // the winter event (SetWinterEvent)
+
+    // The winter event's "Snow Flake Event" talk (game/WinterEvent.h): 0xFF its greeting with the swap's row and Exit;
+    // 0 the swap: too few snowflakes or no pine (the pine rule) E, no free place D, else round after round while the
+    // snowflakes, the pine and a free place last: the draw, the tokens taken, the prize given; C.
+    void WinterTalk(std::uint32_t entity, const proto::EventTalk& talk) {
+        namespace w = game::winter;
+        if (!winterOn) return;
+        proto::EventSays says;
+        says.npc = talk.npc;
+        says.quest = talk.quest;
+        if (talk.choice == 0xFF) {
+            says.text = w::kTalkA;
+            says.rows = {std::string(w::kTalkB), std::string(game::kTalkExit)};
+        } else if (talk.choice == 0) {
+            const auto enough = [&] {
+                return host.FlagCount(entity, w::kSnowflake) >= std::uint32_t(w::kFlakesAPrize) &&
+                       (!winterPine || host.FlagCount(entity, w::kPine) >= std::uint32_t(w::kPinesAPrize));
+            };
+            if (!enough()) {
+                says.text = w::kTalkE;
+            } else if (!host.FlagRoom(entity)) {
+                says.text = w::kTalkD;
+            } else {
+                int given = 0;
+                while (enough() && host.FlagRoom(entity)) {
+                    const float r = float(std::uniform_int_distribution<int>(0, 32767)(random)) / 32767.0f * 100.0f;
+                    const game::SwapPrize& prize = w::Prizes()[game::DrawPrize(w::Prizes(), r)];
+                    if (winterPine && !host.FlagTake(entity, w::kPine, w::kPinesAPrize)) break;
+                    if (!host.FlagTake(entity, w::kSnowflake, w::kFlakesAPrize)) break;
+                    if (!host.FlagGive(entity, prize.item, prize.count)) core::LogWarning("winter event: a prize {} not given", prize.item);
+                    core::LogInfo("winter event: entity {} swaps {} snowflakes{} for {} x{}", entity, w::kFlakesAPrize, winterPine ? " and a pine" : "",
+                                  prize.item, prize.count);
+                    ++given;
+                }
+                says.text = given > 0 ? w::kTalkC : w::kTalkE;
+                if (given > 0) host.FlagWinterExchanged(entity, given);
+            }
+            says.rows = {std::string(game::kTalkExit)};
+        } else {
+            return;
+        }
+        host.FlagSend(entity, proto::EventSays::kId, proto::Encode(says));
+    }
 
     struct Member {
         std::int64_t character = 0;
@@ -713,6 +758,10 @@ bool FlagWorlds::Handle(std::uint32_t entity, proto::MessageId id, std::span<con
     case proto::EventTalk::kId: {
         proto::EventTalk talk;
         if (!proto::Decode(payload, talk)) return false;
+        if (talk.quest == game::winter::kQuestId) {
+            s.WinterTalk(entity, talk);
+            return true;
+        }
         const game::SwapQuest* quest = game::SwapQuestById(talk.quest);
         if (quest == nullptr) return true;
         proto::EventSays says;
@@ -761,12 +810,20 @@ void FlagWorlds::Dev(std::uint8_t action) {
 bool FlagWorlds::Select(std::uint32_t entity, std::uint32_t target) { return s_->Select(entity, target); }
 
 void FlagWorlds::TellDesk(std::uint32_t entity, std::uint32_t npc, std::string_view codename) {
-    if (codename != game::flag::kSoOk) return;
+    const bool soOk = codename == game::flag::kSoOk;
+    const bool winter = s_->winterOn && game::winter::OffersPrizes(codename);
+    if (!soOk && !winter) return;
     proto::EventDesk desk;
     desk.npc = npc;
-    desk.flagState = !s_->config.enabled && !s_->cycle ? 0 : s_->registered.contains(entity) ? 2 : 1;
-    desk.quests.push_back({game::SwapIceTrophies().id, std::string(game::SwapIceTrophies().title)});
+    desk.flagState = !soOk || (!s_->config.enabled && !s_->cycle) ? 0 : s_->registered.contains(entity) ? 2 : 1;
+    if (soOk) desk.quests.push_back({game::SwapIceTrophies().id, std::string(game::SwapIceTrophies().title)});
+    if (winter) desk.quests.push_back({game::winter::kQuestId, std::string(game::winter::kQuestTitle)});
     s_->host.FlagSend(entity, proto::EventDesk::kId, proto::Encode(desk));
+}
+
+void FlagWorlds::SetWinterEvent(bool on, bool pineRule) {
+    s_->winterOn = on;
+    s_->winterPine = pineRule;
 }
 
 bool FlagWorlds::UseItem(std::uint32_t entity, std::uint8_t slot, const assets::ItemRow& row) {

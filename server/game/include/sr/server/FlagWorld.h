@@ -93,6 +93,9 @@ public:
     // A counted deed of a character (ours, sr_char_records: the beta quests; game/BetaQuests.h): a match played, Capture
     // the Flag's or the Battle Arena's (`event-matches`). A host that does not count them ignores it.
     virtual void FlagDeed(std::int64_t /*character*/, std::string_view /*name*/) {}
+    // The winter event's exchange at So-Ok gave `prizes` (its report to the snowflakes' mission). A host that does not
+    // count them ignores it.
+    virtual void FlagWinterExchanged(std::uint32_t /*entity*/, int /*prizes*/) {}
 };
 
 struct FlagWorldConfig {
@@ -120,8 +123,11 @@ public:
     bool Handle(std::uint32_t entity, game::proto::MessageId id, std::span<const std::byte> payload, bool devCommands);
     // An NPC talked to: true when it is a match's pole, key or flag (its action done here).
     bool Select(std::uint32_t entity, std::uint32_t target);
-    // After an NpcMenu: Event So-Ok's desk (her state byte and her coded quests' rows).
+    // After an NpcMenu: Event So-Ok's desk (her state byte and her coded quests' rows); while the winter event is on,
+    // Santa So-Ok's too, and both offer its "Snow Flake Event" (game/WinterEvent.h).
     void TellDesk(std::uint32_t entity, std::uint32_t npc, std::string_view codename);
+    // The winter event on or off (the world event "christmas"), and whether a prize takes a pine (the original's rule).
+    void SetWinterEvent(bool on, bool pineRule);
     // An item used from the bag: true when it is the Subscription Card (done here).
     bool UseItem(std::uint32_t entity, std::uint8_t slot, const assets::ItemRow& row);
     // A monster died (the key's carrier leaves the key).

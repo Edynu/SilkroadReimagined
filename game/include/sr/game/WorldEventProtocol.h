@@ -27,6 +27,53 @@ struct WorldEvents {
     }
 };
 
+// Server -> client: the server events' missions (the winter event's, game/WinterEvent.h) as the shard has them now: at
+// entry every one, then each one that changed. `gauge` the one shown by the minimap (its count gauge).
+struct ServerEventState {
+    static constexpr MessageId kId = 0x14A1;
+    struct Mission {
+        std::uint32_t id = 0;
+        std::uint32_t progress = 0, goal = 0;
+        bool gauge = false;
+        template <typename V>
+        void Visit(V& v) {
+            v("id", id);
+            v("progress", progress);
+            v("goal", goal);
+            v("gauge", gauge);
+        }
+    };
+    std::vector<Mission> missions;
+    bool on = true; // false: the event over, the gauge gone
+    template <typename V>
+    void Visit(V& v) {
+        v("missions", missions, 16);
+        v("on", on);
+    }
+};
+
+// Server -> client: a mission's news, worded by the client's texts (UIIT_MSG_SERVER_EVENT_*): Start "(%s) has been
+// started.", End "(%s) has been ended." (the mission's name, SN_SERVER_EVENT_MISSION_<id>), Clear (a timed increase for
+// everyone: its minutes and percent), Winner (the player who completed it, its minutes and percent), Recall (a summon
+// begun: `previous` the mission whose completion made it).
+enum class ServerEventNewsKind : std::uint8_t { Start = 1, End = 2, Clear = 3, Winner = 4, Recall = 5 };
+struct ServerEventNews {
+    static constexpr MessageId kId = 0x14A2;
+    ServerEventNewsKind kind = ServerEventNewsKind::Start;
+    std::uint32_t mission = 0, previous = 0;
+    std::string name; // the winner
+    std::uint16_t minutes = 0, percent = 0;
+    template <typename V>
+    void Visit(V& v) {
+        v("kind", kind);
+        v("mission", mission);
+        v("previous", previous);
+        v("name", name, 64);
+        v("minutes", minutes);
+        v("percent", percent);
+    }
+};
+
 inline bool IsWorldEventMessage(MessageId id) { return id >= 0x14A0 && id < 0x14C0; }
 
 // The events a game master can switch. A name is also its decorations' set in our content packs

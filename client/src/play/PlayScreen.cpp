@@ -3,6 +3,7 @@
 #include <stb_image_write.h>
 
 #include "sr/game/SupportProtocol.h"
+#include "sr/game/WinterEvent.h"
 #include "gui/ErrorTexts.h"
 #include "sr/game/BetaQuests.h"
 #include "sr/game/TimedServices.h"
@@ -989,6 +990,51 @@ void PlayScreen::HandleEvent(ScreenContext& context, game::TitleEvent& event) {
             core::LogInfo("game: the world's events: {}{}", on.empty() ? "none" : on, events->started.empty() ? "" : " (" + events->started + " started)");
         worldEvents_ = events->active;
         if (world_) world_->SetDecorationSets(context, worldEvents_);
+        // Christmas just switched on: its notice as the server's notices show (the chat's [Notify] line, the banner), the
+        // client's own text "Merry Christmass!! ... Visit the pretty Santa standing before the Christmas tree in each town"
+        // (the 1.188 client has the text but never shows it: ours).
+        if (events->started == game::winter::kWorldEvent && !replay_) {
+            proto::ChatLine notice;
+            notice.kind = proto::ChatKind::Notice;
+            notice.text = gui_.data().Text("UIIT_MSG_XMAS_EVENT_STARTING");
+            player_.Apply(game::TitleEvent(std::move(notice)));
+        }
+    } else if (const auto* state = std::get_if<proto::ServerEventState>(&event)) {
+        // The winter event's missions (WorldEventProtocol.h): kept, the gauge's from them (ServerEventWindow).
+        if (!state->on) missions_.clear();
+        for (const proto::ServerEventState::Mission& m : state->missions) missions_[m.id] = m;
+        missionsOn_ = state->on;
+        const bool closed = missionsOn_ && hudContext_.serverEvent.closed; // its X holds until the missions stop
+        hudContext_.serverEvent = {};
+        for (const auto& [id, m] : missions_) {
+            if (m.gauge && missionsOn_) hudContext_.serverEvent = {true, closed, m.id, m.progress, m.goal};
+        }
+    } else if (const auto* news = std::get_if<proto::ServerEventNews>(&event)) {
+        // A mission's news as a notice, in the client's words (UIIT_MSG_SERVER_EVENT_*).
+        if (!replay_) {
+            const UiData& d = gui_.data();
+            const auto name = [&](std::uint32_t id) { return d.Text(std::format("SN_SERVER_EVENT_MISSION_{}", id)); };
+            std::string text;
+            switch (news->kind) {
+            case proto::ServerEventNewsKind::Start: text = FormatText(d.Text("UIIT_MSG_SERVER_EVENT_START"), {name(news->mission)}); break;
+            case proto::ServerEventNewsKind::End: text = FormatText(d.Text("UIIT_MSG_SERVER_EVENT_END"), {name(news->mission)}); break;
+            case proto::ServerEventNewsKind::Clear:
+                text = FormatText(d.Text("UIIT_MSG_SERVER_EVENT_CLEAR"), {name(news->mission), std::to_string(news->minutes), std::to_string(news->percent)});
+                break;
+            case proto::ServerEventNewsKind::Winner:
+                text = FormatText(d.Text("UIIT_MSG_SERVER_EVENT_WINER"),
+                                  {news->name, name(news->mission), std::to_string(news->minutes), std::to_string(news->percent)});
+                break;
+            case proto::ServerEventNewsKind::Recall:
+                text = FormatText(d.Text("UIIT_MSG_SERVER_EVENT_CLEAR_RECALL"), {name(news->previous), name(news->mission)});
+                break;
+            }
+            core::LogInfo("game: server event: {}", text);
+            proto::ChatLine notice;
+            notice.kind = proto::ChatKind::Notice;
+            notice.text = std::move(text);
+            player_.Apply(game::TitleEvent(std::move(notice)));
+        }
     } else if (const auto* weather = std::get_if<proto::WeatherNow>(&event)) {
         // The weather where it stands (its region's climate); the world eases into it over 5 s. Kept for the next
         // place's world too (a teleport makes a new one).

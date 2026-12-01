@@ -31,6 +31,8 @@
 //   --level-cap N                     the highest level (default 110)
 //   --pk-prohibited                   the PK switch: no player attacks an innocent nor a hostile job (0x3025; free PvP and
 //                                     guild wars stay); off by default
+//   --christmas-pine false            the winter event's prize for 10 snowflakes alone (default: and a pine tree, the
+//                                     original's rule; the pine an item mall good); the event itself: a GM's /event christmas on
 //   --beta-quests                     the beta quests (game/BetaQuests.h): a Beta Helper beside So-Ok in each town, ten
 //                                     quests of bound Seal of Sun weapons; --beta-helpers "REGION,X,Y,Z[,HEADING];..." its
 //                                     places instead; off by default
@@ -1110,6 +1112,7 @@ int main(int argc, char** argv) {
         config.temples.cyclePeriod = std::max(60, period);
     }
     config.pkProhibited = c.GetBool("pk-prohibited", false);
+    config.christmasPine = c.GetBool("christmas-pine", true);
     config.guildMercenaries = c.GetBool("guild-mercenaries", false);
     // What monsters drop: the database's original tables, or a file.
     if (rules->items) {

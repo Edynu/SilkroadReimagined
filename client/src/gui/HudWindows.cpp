@@ -111,6 +111,7 @@ void RegisterHudWindows(ui::Interface& ui, HudContext& context) {
     RegisterCosWindows(ui, context);      // HudCos.cpp
     RegisterFlagWorldWindows(ui, context); // HudFlagWorld.cpp
     RegisterArenaWindows(ui, context);     // HudArena.cpp
+    RegisterServerEventWindow(ui, context); // HudServerEvent.cpp
 }
 
 } // namespace sr::client

@@ -105,6 +105,41 @@ const RegionAreaTable::Area* RegionAreaTable::Find(std::uint16_t region, float x
     return all != nullptr ? &areas_[all->area] : nullptr;
 }
 
+std::unordered_map<std::uint16_t, std::string> DecodeRegionCodes(std::string_view text) {
+    std::unordered_map<std::uint16_t, std::string> out;
+    std::size_t start = 0;
+    while (start < text.size()) {
+        std::size_t end = text.find('\n', start);
+        if (end == std::string_view::npos) end = text.size();
+        const std::string_view line = text.substr(start, end - start);
+        start = end + 1;
+        std::string_view cells[3];
+        std::size_t count = 0, at = 0;
+        while (at <= line.size() && count < 3) {
+            std::size_t tab = line.find('\t', at);
+            if (tab == std::string_view::npos) tab = line.size();
+            cells[count++] = line.substr(at, tab - at);
+            at = tab + 1;
+        }
+        if (count < 3 || cells[0] != "1") continue;
+        int region = 0;
+        if (std::from_chars(cells[1].data(), cells[1].data() + cells[1].size(), region).ec != std::errc{}) continue;
+        std::string_view key = cells[2];
+        while (!key.empty() && (key.back() == '\r' || key.back() == ' ')) key.remove_suffix(1);
+        if (region > 0 && region <= 0xFFFF && !key.empty() && key != "xxx") out[std::uint16_t(region)] = std::string(key);
+    }
+    return out;
+}
+
+std::unordered_map<std::uint16_t, std::string> LoadRegionCodes(const FileSystem& files, std::string& error) {
+    const auto file = files.Read("server_dep\\silkroad\\textdata\\regioncode.txt");
+    if (!file) {
+        error = "regioncode.txt is missing";
+        return {};
+    }
+    return DecodeRegionCodes(core::DecodeTextFile(file->Bytes()));
+}
+
 int RegionAreaTable::TownAt(std::uint16_t region, float x, float z) const {
     const Area* a = Find(region, x, z);
     return a != nullptr && a->town ? int(a - areas_.data()) : -1;

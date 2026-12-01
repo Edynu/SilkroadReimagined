@@ -1,5 +1,9 @@
 #include "sr/server/EventStore.h"
 
+#include <algorithm>
+
+#include "sr/game/WinterEvent.h"
+
 namespace sr::server {
 
 namespace {
@@ -112,6 +116,138 @@ bool SetWorldEvent(Database& db, const std::string& name, bool active, const std
                                    {name, active ? 1 : 0, by.substr(0, 64)});
     if (!r.Ok()) error = r.Error();
     return r.Ok();
+}
+
+bool LoadServerEventRefs(Database& db, std::vector<ServerEventRef>& out, std::string& error) {
+    out.clear();
+    const QueryResult r = db.Query(
+        "SELECT id, detectingtargettype, detectingtargetid, notificationtypedetectingtarget, achievementconditiontype, "
+        "achievementconditionlevel, achievementcondition, rewardtarget, giverewarddelaytime, activateclientui FROM _refserverevent "
+        "WHERE service = 1 ORDER BY id");
+    if (!r.Ok()) {
+        error = r.Error();
+        return false;
+    }
+    for (int i = 0; i < r.Rows(); ++i) {
+        ServerEventRef e;
+        e.id = std::uint32_t(r.Int(i, 0));
+        e.detectingType = int(r.Int(i, 1));
+        e.detectingTarget = std::uint32_t(r.Int(i, 2));
+        e.notification = int(r.Int(i, 3));
+        e.conditionType = int(r.Int(i, 4));
+        e.conditionLevel = int(r.Int(i, 5));
+        e.condition = int(r.Int(i, 6));
+        e.rewardTarget = int(r.Int(i, 7));
+        e.delaySeconds = int(r.Int(i, 8));
+        e.gauge = r.Int(i, 9) != 0;
+        out.push_back(e);
+    }
+    const QueryResult w = db.Query(
+        "SELECT w.ownerservereventid, w.rewardid, w.refrewardid, w.rewardclass, w.masterreward, coalesce(x.applytime, 0), "
+        "coalesce(x.applyexpratio, 0), coalesce(x.applysexpratio, 0), coalesce(s.regionid, 0), coalesce(s.posx, 0), coalesce(s.posy, 0), "
+        "coalesce(s.posz, 0) FROM _refservereventreward w "
+        "LEFT JOIN _refservereventreward_expupforplayers x ON x.ownerrewardid = w.rewardid "
+        "LEFT JOIN _refservereventreward_spawnmonster s ON s.ownerrewardid = w.rewardid WHERE w.service = 1 ORDER BY w.rewardid");
+    if (!w.Ok()) {
+        error = w.Error();
+        return false;
+    }
+    for (int i = 0; i < w.Rows(); ++i) {
+        const std::uint32_t owner = std::uint32_t(w.Int(i, 0));
+        auto it = std::find_if(out.begin(), out.end(), [&](const ServerEventRef& e) { return e.id == owner; });
+        if (it == out.end()) continue;
+        ServerEventRef::Reward reward;
+        reward.rewardId = std::uint32_t(w.Int(i, 1));
+        reward.refId = std::uint32_t(w.Int(i, 2));
+        reward.rewardClass = int(w.Int(i, 3));
+        reward.master = w.Int(i, 4) != 0;
+        reward.applySeconds = int(w.Int(i, 5));
+        reward.expRatio = int(w.Int(i, 6));
+        reward.spRatio = int(w.Int(i, 7));
+        reward.region = std::uint16_t(std::int16_t(w.Int(i, 8)));
+        reward.x = float(w.Double(i, 9));
+        reward.y = float(w.Double(i, 10));
+        reward.z = float(w.Double(i, 11));
+        it->rewards.push_back(reward);
+    }
+    return true;
+}
+
+bool LoadServerEvents(Database& db, std::vector<ServerEventRow>& out, std::string& error) {
+    out.clear();
+    const QueryResult r = db.Query("SELECT id, completionvalue, achievementcondition, progresscount FROM _serverevent ORDER BY id");
+    if (!r.Ok()) {
+        error = r.Error();
+        return false;
+    }
+    for (int i = 0; i < r.Rows(); ++i) {
+        out.push_back({std::uint32_t(r.Int(i, 0)), std::uint32_t(r.Int(i, 1)), std::uint32_t(r.Int(i, 2)), std::uint32_t(r.Int(i, 3))});
+    }
+    return true;
+}
+
+bool SaveServerEvent(Database& db, const ServerEventRow& row, std::string& error) {
+    const QueryResult r = db.Query("INSERT INTO _serverevent (id, completionvalue, achievementcondition, progresscount) VALUES ($1, $2, $3, $4) "
+                                   "ON CONFLICT (id) DO UPDATE SET completionvalue = EXCLUDED.completionvalue, "
+                                   "achievementcondition = EXCLUDED.achievementcondition, progresscount = EXCLUDED.progresscount",
+                                   {std::int64_t(row.id), std::int64_t(row.completions), std::int64_t(row.goal), std::int64_t(row.progress)});
+    if (!r.Ok()) error = r.Error();
+    return r.Ok();
+}
+
+bool AddServerEventProgress(Database& db, const ServerEventRef& ref, std::uint32_t amount, int online, ServerEventRow& after,
+                            std::uint32_t& completed, std::string& error) {
+    completed = 0;
+    return db.Transaction(
+        [&](Database& t) {
+            const QueryResult r = t.Query("SELECT completionvalue, achievementcondition, progresscount FROM _serverevent WHERE id = $1 FOR UPDATE",
+                                          {std::int64_t(ref.id)});
+            if (!r.Ok()) return false;
+            after.id = ref.id;
+            if (r.Rows() == 1) {
+                after.completions = std::uint32_t(r.Int(0, 0));
+                after.goal = std::uint32_t(r.Int(0, 1));
+                after.progress = std::uint32_t(r.Int(0, 2));
+            } else {
+                after.completions = after.progress = 0;
+                after.goal = game::winter::MissionGoal(ref.conditionType, ref.conditionLevel, ref.condition, online);
+            }
+            if (after.goal == 0) after.goal = game::winter::MissionGoal(ref.conditionType, ref.conditionLevel, ref.condition, online);
+            const game::winter::MissionStep step = game::winter::CompleteMission(std::uint64_t(after.progress) + amount, after.goal);
+            completed = step.completions;
+            after.completions += step.completions;
+            after.progress = step.progress;
+            if (step.completions > 0) after.goal = game::winter::MissionGoal(ref.conditionType, ref.conditionLevel, ref.condition, online);
+            return SaveServerEvent(t, after, error);
+        },
+        error);
+}
+
+int OnlinePlayers(Database& db) {
+    const QueryResult r = db.Query("SELECT count(*) FROM sr_online_sessions");
+    return r.Ok() && r.Rows() == 1 ? int(r.Int(0, 0)) : 0;
+}
+
+bool SaveServerEventBonus(Database& db, const ServerEventBonus& b, std::string& error) {
+    const QueryResult r = db.Query("INSERT INTO sr_server_event_bonus (rewardid, missionid, expratio, spratio, ends) VALUES ($1, $2, $3, $4, $5) "
+                                   "ON CONFLICT (rewardid) DO UPDATE SET missionid = EXCLUDED.missionid, expratio = EXCLUDED.expratio, "
+                                   "spratio = EXCLUDED.spratio, ends = EXCLUDED.ends",
+                                   {std::int64_t(b.rewardId), std::int64_t(b.mission), b.expRatio, b.spRatio, b.ends});
+    if (!r.Ok()) error = r.Error();
+    return r.Ok();
+}
+
+bool LoadServerEventBonus(Database& db, std::vector<ServerEventBonus>& out, std::string& error) {
+    out.clear();
+    const QueryResult r = db.Query("SELECT rewardid, missionid, expratio, spratio, ends FROM sr_server_event_bonus");
+    if (!r.Ok()) {
+        error = r.Error();
+        return false;
+    }
+    for (int i = 0; i < r.Rows(); ++i) {
+        out.push_back({std::uint32_t(r.Int(i, 0)), std::uint32_t(r.Int(i, 1)), int(r.Int(i, 2)), int(r.Int(i, 3)), r.Int(i, 4)});
+    }
+    return true;
 }
 
 } // namespace sr::server

@@ -342,6 +342,17 @@ public:
         int option = 0;
     };
     void SetConditionalSkills(std::unordered_map<std::uint32_t, std::vector<ConditionalSkill>> skills);
+    // The hatches' replacements (the original's special target list; the winter event's snowman, game/WinterEvent.h):
+    // after an ordinary hatch's grade is rolled, in the open world (layer 0), r = 0..max(the rows' weights' sum, 100)
+    // against the running sum of the weights of the rows whose `fromGrade` is the hatch's grade; at the first row reached
+    // the monster hatches as `refObjId`, its grade `toGrade` (a party monster's mark kept), by its own data (stats,
+    // skills, drops) and the nest's tactics without the champion row. It still counts as its nest's. Empty: none.
+    struct HatchReplacement {
+        std::uint32_t refObjId = 0;
+        int fromGrade = 1, toGrade = 0;
+        float weight = 0.0f;
+    };
+    void SetHatchReplacements(std::vector<HatchReplacement> rows);
     // A god's linked loot body still standing (0: none): the god dead, it is struck whole in the killer's name.
     std::uint32_t LinkedBody(std::uint32_t god) const;
 

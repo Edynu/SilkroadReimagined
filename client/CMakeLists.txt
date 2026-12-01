@@ -66,6 +66,7 @@ add_executable(SroReimagined
     src/gui/HudInstance.cpp
     src/gui/HudFlagWorld.cpp
     src/gui/HudArena.cpp
+    src/gui/HudServerEvent.cpp
     src/gui/HudGuildMaster.cpp
     src/gui/HudGuildWar.cpp
     src/gui/HudFortress.cpp

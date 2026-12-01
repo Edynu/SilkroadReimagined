@@ -231,7 +231,8 @@ struct Monsters::State {
     enum class Mode : std::uint8_t { Idle, Chase, Home, Dead };
     struct Monster {
         std::uint32_t entity = 0;
-        std::size_t nest = 0;
+        std::size_t nest = 0; // its home: where it stands, counts and comes back, its tactics
+        std::size_t kind = 0; // whose data it has (stats, skills, its refObjId): its home's, or a replaced hatch's template (SetHatchReplacements)
         std::uint8_t rarity = 0;
         bool championRow = false; // a champion or a giant of the roll: it fights by its tactics' champion row
         std::uint32_t hp = 0;
@@ -298,6 +299,17 @@ struct Monsters::State {
         Clock::time_point leaveAt = Clock::time_point::max();
     };
     std::vector<Nest> nests;
+    // The nest whose data a monster has (Monster::kind).
+    const Nest& KindOf(const Monster& m) const { return nests[m.kind]; }
+    // The hatches' replacements (SetHatchReplacements): each row with its template nest (made from its monster, never
+    // active, in no region: its data only), and the total its roll is drawn over (the weights' sum, at least 100).
+    struct Replacement {
+        Monsters::HatchReplacement row;
+        std::size_t kind = 0;
+    };
+    std::vector<Replacement> replacements;
+    float replaceTotal = 100.0f;
+    std::unordered_map<std::uint32_t, std::size_t> templates; // by refObjId
     std::function<bool(std::uint16_t)> town; // a bandit entering one is gone
     std::function<bool(const proto::WorldPosition&)> townArea; // a town's safe area (regioninfo's, by position)
     std::unordered_map<std::string, proto::WorldPosition> summonPlaces; // a summon's own spot by its codename
@@ -580,31 +592,59 @@ struct Monsters::State {
     }
     std::shared_ptr<const MonsterResistances> resistances; // the monsters' Resist columns (null: none known)
 
+    // A hatch's replacement (SetHatchReplacements): the nest whose data it takes (its own, `n`, when none), its grade
+    // then set (a party monster's mark kept) and no champion row. Not in an instance (a layer), nor a lab's, a bandit's
+    // or a war's nest.
+    std::size_t Replaced(std::size_t n, std::uint8_t& rarity, bool& championRow) {
+        const Nest& nest = nests[n];
+        if (replacements.empty() || nest.spec.position.layer != 0 || nest.spec.lab != proto::LabBehaviour::Normal || nest.spec.bandit != 0 ||
+            nest.spec.warGuild != 0) {
+            return n;
+        }
+        const int grade = rarity & 0x0F;
+        const float r = Uniform(0.0f, replaceTotal);
+        float running = 0.0f;
+        for (const Replacement& rep : replacements) {
+            if (rep.row.fromGrade != grade) continue;
+            running += rep.row.weight;
+            if (r <= running) {
+                rarity = std::uint8_t((rarity & 0xF0) | (rep.row.toGrade & 0x0F));
+                championRow = false;
+                return rep.kind;
+            }
+        }
+        return n;
+    }
+
     void Spawn(std::size_t n, Clock::time_point now) {
         Nest& nest = nests[n];
         std::uint8_t rarity = std::uint8_t(nest.row->rarity);
         bool championRow = false;
+        std::size_t kind = n;
         if (nest.spec.rarity >= 0) {
             rarity = std::uint8_t(nest.spec.rarity);
         } else if (rarity != 1 && (rarity < 3 || rarity > 8)) {
             // An ordinary monster: a party monster at rand % 101 < 50 from a nest a party's kill marked (not a quest's
             // monster, TID4 4); then, where its tactics names a champion row, a champion or a giant (rand % 101 <= 14,
-            // the original's start value) at the nest's rand % 101 < percent, fighting by that row.
+            // the original's start value) at the nest's rand % 101 < percent, fighting by that row; then the hatches'
+            // replacements (the winter event's snowman for half of the champions).
             rarity = 0;
             if (nest.partyNext && nest.spec.partyMonsters && nest.row->typeId[3] != 4 && Roll101() < 50) rarity = 0x10;
             if (nest.spec.championPercent > 0 && Roll101() < nest.spec.championPercent) {
                 rarity |= Roll101() <= 14 ? 4 : 1;
                 championRow = true;
             }
+            kind = Replaced(n, rarity, championRow);
         }
+        const Nest& own = nests[kind]; // whose data it has
         World::MonsterLook look;
-        look.model = nest.spec.refObjId;
+        look.model = own.spec.refObjId;
         look.rarity = rarity;
-        look.hp = nest.spec.labHp > 0 ? nest.spec.labHp : proto::MonsterMaxHp(nest.row->maxHp, rarity);
-        look.walkSpeed = nest.row->walkSpeed;
-        look.runSpeed = nest.row->runSpeed;
+        look.hp = nest.spec.labHp > 0 ? nest.spec.labHp : proto::MonsterMaxHp(own.row->maxHp, rarity);
+        look.walkSpeed = own.row->walkSpeed;
+        look.runSpeed = own.row->runSpeed;
         // A thief or hunter monster's look, rand % 256 at each spawn.
-        const auto& t = nest.row->typeId;
+        const auto& t = own.row->typeId;
         if (t[0] == 1 && t[1] == 2 && t[2] == 1 && (t[3] == 2 || t[3] == 3)) look.appearance = std::uint8_t(std::uniform_int_distribution<int>(0, 255)(random));
         // A point in the spawn circle (even over its area); the nest's own point when a few miss the
         // floor.
@@ -624,6 +664,7 @@ struct Monsters::State {
         Monster& m = monsters[entity];
         m.entity = entity;
         m.nest = n;
+        m.kind = kind;
         m.rarity = rarity;
         m.championRow = championRow;
         if ((rarity >> 4) == 1) nest.partyNext = false; // its party monster came
@@ -631,7 +672,7 @@ struct Monsters::State {
         if (nest.spec.linkTo != 0) {
             if (const auto god = monsters.find(nest.spec.linkTo); god != monsters.end()) god->second.body = entity;
         }
-        m.stats = game::MonsterCombatStats(*nest.row, rarity);
+        m.stats = game::MonsterCombatStats(*own.row, rarity);
         if (nest.spec.labHp > 0) m.stats.maxHp = nest.spec.labHp; // a lab monster's own health
         m.current = m.stats;
         m.hp = m.stats.maxHp;
@@ -908,7 +949,7 @@ struct Monsters::State {
         // A champion or giant of the roll by its tactics' champion row (every one aggressive, its own sight).
         const int grade = m.rarity & 0x0F;
         const bool aggressive = nest.spec.aggressive || m.championRow || grade == 1 || grade == 4 || grade == 6;
-        if (aggressive && !nest.attacks.empty()) {
+        if (aggressive && !KindOf(m).attacks.empty()) {
             const float own = m.championRow && nest.spec.championSight > 0 ? nest.spec.championSight : nest.spec.sight;
             const float sight = own > 0 ? own : 100.0f;
             const Player* best = nullptr;
@@ -943,7 +984,7 @@ struct Monsters::State {
     // monster's nearest player without a job; a COS its owner rides gives way to the owner.
     void BanditLook(Monster& m, const World::Place& place, Clock::time_point now) {
         const Nest& nest = nests[m.nest];
-        if (nest.attacks.empty()) return;
+        if (KindOf(m).attacks.empty()) return;
         const auto kind = game::BanditKind(nest.spec.bandit);
         const Player* hunted = nullptr;
         const Player* fallback = nullptr;
@@ -999,7 +1040,7 @@ struct Monsters::State {
         const Nest& nest = nests[m.nest];
         const auto place = world.Where(m.entity);
         if (!place) return;
-        if (Static(nest)) {
+        if (Static(KindOf(m))) {
             m.nextThink = now + Seconds(Uniform(2.0f, 6.0f));
             return;
         }
@@ -1028,7 +1069,7 @@ struct Monsters::State {
             to = {centre.x + r * std::sin(b), centre.z + r * std::cos(b)};
         }
         world.MoveTo(m.entity, proto::FromFlat(to, place->position.y), true);
-        const float walk = nest.row->walkSpeed > 0 ? nest.row->walkSpeed : 16.0f;
+        const float walk = KindOf(m).row->walkSpeed > 0 ? KindOf(m).row->walkSpeed : 16.0f;
         m.nextThink += Seconds(float(std::hypot(to.x - here.x, to.z - here.z)) / walk);
     }
 
@@ -1038,7 +1079,7 @@ struct Monsters::State {
         return it != players.end() && it->second->mount != 0 && Valid(it->second->mount) ? it->second->mount : entity;
     }
     void Engage(Monster& m, std::uint32_t target, Clock::time_point now) {
-        if (nests[m.nest].attacks.empty()) return; // nothing to fight with
+        if (KindOf(m).attacks.empty()) return; // nothing to fight with
         target = Struck(target);
         if (m.states.In(game::StateKind::Confusion)) return; // its tactics keep it out of fights
         if (m.foe.entity != target) {
@@ -1127,7 +1168,7 @@ struct Monsters::State {
         m.pending.clear(), m.swingEnds = {};
         m.damageBy.clear();
         (void)out; // its health comes back by its natural recovery, not at once (the original's AI never sets it)
-        if (!Static(nests[m.nest])) world.MoveTo(m.entity, nests[m.nest].spec.position);
+        if (!Static(KindOf(m))) world.MoveTo(m.entity, nests[m.nest].spec.position);
         m.nextThink = now + Seconds(0.5f);
     }
 
@@ -1169,8 +1210,9 @@ struct Monsters::State {
             if (distance > kGiveUpDistance || Distance(place->position, nest.spec.position) > leash) return GoHome(m, now, out);
         } else if (nest.spec.traceBoundary == 1) {
             const float beyond = std::max(0.0f, Distance(place->position, nest.spec.position) - nest.spec.radius * 1.5f);
-            const float stillReach = (Static(nest) || nest.spec.trace <= 0.0f) && !nest.attacks.empty()
-                                         ? float(std::max(nest.attacks.front()->range, 10)) + m.stats.bodyRadius + kPlayerRadius
+            const Nest& own = KindOf(m);
+            const float stillReach = (Static(own) || nest.spec.trace <= 0.0f) && !own.attacks.empty()
+                                         ? float(std::max(own.attacks.front()->range, 10)) + m.stats.bodyRadius + kPlayerRadius
                                          : 0.0f;
             const float trace = (nest.spec.trace > 0.0f ? nest.spec.trace : stillReach) - beyond;
             if (distance > trace) return DropFight(m, now);
@@ -1178,7 +1220,7 @@ struct Monsters::State {
         // Feared by its target, or confused: it drops the fight where it stands.
         if (m.states.Idles(m.target)) return DropFight(m, now);
         // The skill it uses next: drawn by its attacks' weights (PickAttack); myopia shortens its reach.
-        const assets::SkillRow* skill = PickAttack(nest, m, distance);
+        const assets::SkillRow* skill = PickAttack(KindOf(m), m, distance);
         const float reach = (float(std::max(skill->range, 10)) + m.stats.bodyRadius + kPlayerRadius) * float(m.states.ReachPercent()) / 100.0f;
         // A swing begun is played out where it stands (as a player's, K10); then the chase goes on
         // (the user's report 2026-11-14: chasers broke off their swings to run, a stutter).
@@ -1232,10 +1274,10 @@ struct Monsters::State {
         if (now < m.nextSwing) return;
         // A conditional skill ready (Tab_RefAISkill) goes first: a summon's monsters raised, an attack swung in this skill's
         // place (ours: another kind not yet).
-        if (const int c = ReadyConditional(m, nest, now); c >= 0) {
-            const Nest::Conditional& cond = nest.conditionals[std::size_t(c)];
+        if (const int c = ReadyConditional(m, KindOf(m), now); c >= 0) {
+            const Nest::Conditional& cond = KindOf(m).conditionals[std::size_t(c)];
             if (!cond.summon.groups.empty()) {
-                RaiseSummons(m, nest, cond.summon);
+                RaiseSummons(m, KindOf(m), cond.summon);
                 out.swings.push_back({m.entity, m.target, cond.skill->id});
                 m.lastStrike = now;
                 m.nextSwing = now + std::chrono::milliseconds(std::max(1000, cond.skill->durationMs));
@@ -1340,7 +1382,7 @@ struct Monsters::State {
     // Its health less `damage` from `attacker`; a kill ends it (its corpse lies, its nest refills).
     Damaged Hurt(Monster& m, std::uint32_t attacker, std::uint32_t damage, Clock::time_point now) {
         Damaged result;
-        const Nest& nest = nests[m.nest];
+        const Nest& nest = KindOf(m); // its own data (a replaced hatch's, SetHatchReplacements); its home below
         result.hit = true;
         result.refObjId = nest.spec.refObjId;
         result.rarity = m.rarity;
@@ -1424,7 +1466,7 @@ struct Monsters::State {
         proto::WorldPosition to = proto::FromFlat({here.x + dx * distance, here.z + dz * distance}, place->position.y);
         // A knock-back slides at 250 a second (P5); a knock-down's fall takes 0.3 s (ours: the original's endpoint is the
         // hit's; its client slides there).
-        const float run = std::max(1.0f, nests[m.nest].row->runSpeed);
+        const float run = std::max(1.0f, KindOf(m).row->runSpeed);
         const float speed = a.knock == game::Knock::Down ? distance / 0.3f : game::kKnockBackSpeed;
         world.SetSpeedFactor(m.entity, std::max(1.0f, speed / run));
         if (world.MoveTo(m.entity, to) != World::MoveRefused::None) {
@@ -1500,7 +1542,7 @@ struct Monsters::State {
                 game::HitRoll roll{false, true, nullptr};
                 if (who->second->wall) roll.wall = &*who->second->wall;
                 out.hits.push_back({m.entity, it->target, game::RollHit(m.current, *who->second->stats, it->attack, roll, random), it->skill,
-                                    nests[m.nest].row != nullptr ? nests[m.nest].row->level : 1});
+                                    KindOf(m).row != nullptr ? KindOf(m).row->level : 1});
                 Rearm(m, now);
             }
             it = m.pending.erase(it);
@@ -1511,7 +1553,7 @@ struct Monsters::State {
 std::optional<Monsters::Corpse> Monsters::CorpseOf(std::uint32_t entity) const {
     const auto it = s_->monsters.find(entity);
     if (it == s_->monsters.end() || it->second.mode != State::Mode::Dead) return std::nullopt;
-    const State::Nest& nest = s_->nests[it->second.nest];
+    const State::Nest& nest = s_->KindOf(it->second);
     return Corpse{nest.spec.refObjId, nest.row != nullptr ? nest.row->level : 0, it->second.rarity, nest.row != nullptr ? nest.row->typeId[3] : 0};
 }
 
@@ -1557,6 +1599,33 @@ void Monsters::SetConditionalSkills(std::unordered_map<std::uint32_t, std::vecto
     for (auto& nest : s_->nests) s_->FillConditionals(nest);
 }
 
+void Monsters::SetHatchReplacements(std::vector<HatchReplacement> rows) {
+    State& s = *s_;
+    s.replacements.clear();
+    float sum = 0.0f;
+    for (const HatchReplacement& r : rows) {
+        auto it = s.templates.find(r.refObjId);
+        if (it == s.templates.end()) {
+            // Its template: a nest made from its monster, never active and in no region (its data only).
+            MonsterNest spec;
+            spec.refObjId = r.refObjId;
+            spec.maxCount = 1;
+            spec.respawn = false;
+            State::Nest nest;
+            if (!s.Make(spec, nest)) {
+                core::LogWarning("monsters: no monster {} for a hatch's replacement", r.refObjId);
+                continue;
+            }
+            nest.left = 0;
+            it = s.templates.emplace(r.refObjId, s.nests.size()).first;
+            s.nests.push_back(std::move(nest));
+        }
+        s.replacements.push_back({r, it->second});
+        sum += r.weight;
+    }
+    s.replaceTotal = std::max(sum, 100.0f);
+}
+
 std::uint32_t Monsters::LinkedBody(std::uint32_t god) const {
     const auto it = s_->monsters.find(god);
     if (it == s_->monsters.end() || it->second.body == 0) return 0;
@@ -1566,7 +1635,7 @@ std::uint32_t Monsters::LinkedBody(std::uint32_t god) const {
 
 std::uint32_t Monsters::RefOf(std::uint32_t entity) const {
     const auto it = s_->monsters.find(entity);
-    return it != s_->monsters.end() ? s_->nests[it->second.nest].spec.refObjId : 0u;
+    return it != s_->monsters.end() ? s_->KindOf(it->second).spec.refObjId : 0u;
 }
 
 std::size_t Monsters::AddNest(const MonsterNest& spec) {
@@ -1723,9 +1792,10 @@ void Monsters::Update(Clock::time_point now, const std::vector<Player>& players,
         if (now >= m.nextRecovery) {
             m.nextRecovery = now + kRecoveryTick;
             const auto& nest = s.nests[m.nest];
-            if (m.hp > 0 && m.hp < m.stats.maxHp && nest.row != nullptr && nest.row->maxContain > 0 && !nest.spec.fixed && now >= m.recoveryStopUntil &&
+            const auto* row = s.KindOf(m).row; // its own (a replaced hatch's)
+            if (m.hp > 0 && m.hp < m.stats.maxHp && row != nullptr && row->maxContain > 0 && !nest.spec.fixed && now >= m.recoveryStopUntil &&
                 nest.spec.lab == proto::LabBehaviour::Normal && !s.world.Moving(m.entity)) {
-                const std::uint32_t gain = game::RecoveryCut(m.states, std::min(nest.row->maxContain, m.stats.maxHp - m.hp), true);
+                const std::uint32_t gain = game::RecoveryCut(m.states, std::min(row->maxContain, m.stats.maxHp - m.hp), true);
                 if (gain > 0) {
                     m.hp += gain;
                     s.world.SetHp(m.entity, m.hp);
@@ -1956,7 +2026,7 @@ std::optional<Monsters::Target> Monsters::TargetOf(std::uint32_t entity) const {
     const auto it = s_->monsters.find(entity);
     if (it == s_->monsters.end() || it->second.mode == State::Mode::Dead) return std::nullopt;
     const State::Monster& m = it->second;
-    const State::Nest& nest = s_->nests[m.nest];
+    const State::Nest& nest = s_->KindOf(m);
     Target t;
     t.defence = nest.defence;
     t.states = m.states.Mask();

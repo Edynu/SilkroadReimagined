@@ -1742,6 +1742,11 @@ void GalleryScreen::Update(ScreenContext& context, FrameSnapshot& snapshot) {
             ArenaWindows(hudContext_);
         }
         if (page_.starts_with("arena-") && !arenaShown_) context.holdCapture = true;
+        // --page server-event: the winter event's count gauge by the minimap (the snowflakes' mission, 37 of 120).
+        if (page_ == "server-event" && interface_ != nullptr && tables_ && tables_->Ready()) {
+            hudContext_.serverEvent = {true, false, 30001, 37, 120};
+            ServerEventWindow(hudContext_);
+        }
         // --page fortress-map: the battle aide's structure map on Jangan's places of
         // objectstring.ifo (the heart, its towers and gates; one tower damaged, one gate destroyed), once the tables are in.
         // (worldmap:1001 too: Jangan's fortress map on the world map with the same structures.)

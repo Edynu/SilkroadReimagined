@@ -198,6 +198,9 @@ struct GameServerConfig {
     // set, no player attacks an innocent nor a hostile job (0x3025); free PvP and
     // guild wars stay. A shard setting (pk-prohibited), off by default.
     bool pkProhibited = false;
+    // The winter event's prize (game/WinterEvent.h): 10 snowflakes and a pine tree (the original's rule; the pine an item
+    // mall good), or the snowflakes alone. A shard setting (christmas-pine), on by default.
+    bool christmasPine = true;
     // The beta quests (game/BetaQuests.h; ours, a test shard's): a Beta Helper beside So-Ok in each town and its ten
     // quests of Seal of Sun weapons. A shard setting (beta-quests), off by default.
     bool betaQuests = false;

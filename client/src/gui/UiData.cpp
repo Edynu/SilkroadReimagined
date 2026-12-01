@@ -2,6 +2,7 @@
 
 #include "gui/UiWarmup.h"
 
+#include "sr/assets/RegionInfo.h"
 #include "sr/assets/WorldMap.h"
 #include "sr/audio/SoundTables.h"
 
@@ -65,7 +66,7 @@ void UiData::Load(core::JobSystem& jobs, const assets::FileSystem& files, std::v
                                      "res_ui\\nifcollectionmsgbox.2dt", "res_ui\\nifundermenubar.2dt",
                                      "res_ui\\nifenchantwnd.2dt", "res_ui\\nifenchantalchemymsgbox.2dt", "res_ui\\silksearch.2dt",
                                      "res_ui\\arena_rule_select.2dt", "res_ui\\arena_guilduser_select.2dt", "res_ui\\arena_game_score.2dt",
-                                     "res_ui\\arena_game_rank.2dt", "res_ui\\arena_game_result.2dt"}) {
+                                     "res_ui\\arena_game_rank.2dt", "res_ui\\arena_game_result.2dt", "res_ui\\nifserverevent.2dt"}) {
                 std::vector<assets::Ui2dtRecord> records;
                 const auto file = files->Read(path);
                 if (file && assets::DecodeUi2dt(file->Bytes(), records, error)) {
@@ -163,28 +164,9 @@ void UiData::Load(core::JobSystem& jobs, const assets::FileSystem& files, std::v
             if (std::string why; !game::LoadSetTable(*files, state->magicOptions, &state->magicOptGroups, state->sets, why)) {
                 core::LogWarning("ui: the item sets: {}", why);
             }
-            if (const auto file = files->Read("server_dep\\silkroad\\textdata\\regioncode.txt")) {
-                const std::string text = core::DecodeTextFile(file->Bytes());
-                std::size_t start = 0;
-                while (start < text.size()) {
-                    std::size_t end = text.find('\n', start);
-                    if (end == std::string::npos) end = text.size();
-                    const std::string_view line = std::string_view(text).substr(start, end - start);
-                    start = end + 1;
-                    std::vector<std::string_view> cells;
-                    std::size_t at = 0;
-                    while (at <= line.size() && cells.size() < 3) {
-                        std::size_t tab = line.find('\t', at);
-                        if (tab == std::string_view::npos) tab = line.size();
-                        cells.push_back(line.substr(at, tab - at));
-                        at = tab + 1;
-                    }
-                    if (cells.size() < 3 || cells[0] != "1" || cells[2] == "xxx") continue;
-                    const int region = std::atoi(std::string(cells[1]).c_str());
-                    std::string key(cells[2]);
-                    while (!key.empty() && (key.back() == '\r' || key.back() == ' ')) key.pop_back();
-                    if (region > 0 && region <= 0xFFFF && !key.empty()) state->regionKeys[std::uint16_t(region)] = std::move(key);
-                }
+            {
+                std::string why;
+                for (auto& [region, key] : assets::LoadRegionCodes(*files, why)) state->regionKeys[region] = std::move(key);
             }
             // The interface font: the original asks Windows for the face UIC_STT_FONTNAME names (the
             // English column: Arial; CreateFontIndirectA), so the system's file;

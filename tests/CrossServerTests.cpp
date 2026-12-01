@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <filesystem>
+#include <format>
 #include <map>
 #include <memory>
 #include <set>
@@ -47,6 +48,8 @@
 #include "sr/game/PlayerState.h"
 #include "sr/game/TitleSession.h"
 #include "sr/server/Skills.h"
+#include "sr/game/WinterEvent.h"
+#include "sr/game/WorldEventProtocol.h"
 #include "sr/game/WorldProtocol.h"
 #include "sr/server/GameServer.h"
 #include "sr/server/Guilds.h"
@@ -1964,6 +1967,251 @@ TEST_CASE("Two game servers: So-Ok's Subscription Card counts the account's uses
     }
     CHECK(left == 9);
 }
+
+TEST_CASE("A split world: the winter event: Santa So-Ok before each server's own tree, So-Ok's prizes for 10 snowflakes and a pine on both, gone when off") {
+    namespace w = game::winter;
+    TestDatabase t;
+    SKIP_WITHOUT_DATABASE(t);
+    SplitWorld split(t);
+    constexpr std::uint32_t kSanta = 3656, kFlake = 28681, kPine = 38837;
+    auto characters = std::make_shared<assets::CharacterTable>();
+    assets::ObjectRow santa;
+    santa.refObjId = kSanta;
+    santa.codename = std::string(w::kSantaSoOk);
+    santa.typeId = {1, 2, 2, 0};
+    characters->Add(santa);
+    std::set<std::uint32_t> prizeIds;
+    Pair pair(t, &split, [&](server::GameServerConfig& c) {
+        auto rules = Rules();
+        auto items = std::make_shared<assets::ItemTable>(*rules->items);
+        const auto add = [&](std::uint32_t id, std::string_view code, int t3) {
+            assets::ItemRow row;
+            row.refObjId = id;
+            row.codename = std::string(code);
+            row.typeId = {3, 3, decltype(row.typeId[0])(t3), 0};
+            row.inService = true;
+            row.maxStack = 100;
+            items->Add(row);
+        };
+        add(kFlake, w::kSnowflake, 9);
+        add(kPine, w::kPine, 9);
+        std::uint32_t id = 27000;
+        for (const game::SwapPrize& p : w::Prizes()) {
+            prizeIds.insert(id);
+            add(id++, p.item, 3);
+        }
+        rules->items = std::move(items);
+        c.rules = rules;
+        c.characters = characters;
+    });
+    // Ann beside Jangan's Santa (East's), Bob beside Constantinople's (West's); 25 snowflakes and 2 pines, 20 and none.
+    const auto& places = w::SantaPlaces();
+    const w::Place& jangan = places[0];
+    const w::Place& constantinople = places[3];
+    REQUIRE(jangan.position.region == kEast);
+    REQUIRE(constantinople.position.region == kWest);
+    Player keeper = pair.a.Join("Keeper", 30, true, true);
+    Player ann = pair.a.Join("Ann", 40, false);
+    Player bob = pair.b.Join("Bob", 40, false);
+    REQUIRE(server::SavePlaces(t.Db(), {{ann.character, {kEast, jangan.position.x - 10.0f, 0.0f, jangan.position.z, 0.0f}},
+                                        {bob.character, {kWest, constantinople.position.x - 10.0f, 0.0f, constantinople.position.z, 0.0f}}}));
+    const auto stack = [](std::uint32_t id, std::uint16_t count) {
+        server::StoredItem s;
+        s.refId = id;
+        s.quantity = count;
+        s.counted = true;
+        return s;
+    };
+    std::string error;
+    REQUIRE(t.Db().Query("DELETE FROM sro_vt_account.sr_online_sessions").Ok());
+    REQUIRE(server::GiveItems(t.Db(), 1, "Ann", {stack(kFlake, 25), stack(kPine, 2)}, 0, error) == server::GiveResult::Done);
+    REQUIRE(server::GiveItems(t.Db(), 2, "Bob", {stack(kFlake, 20)}, 0, error) == server::GiveResult::Done);
+    REQUIRE(t.Db().Query("INSERT INTO sro_vt_account.sr_online_sessions (jid, shard_id) SELECT userjid, 1 FROM _user WHERE charid = ANY($1::bigint[])",
+                         {std::format("{{{},{},{}}}", keeper.character, ann.character, bob.character)})
+                .Ok());
+    pair.a.Enter(ann);
+    pair.b.Enter(bob);
+    // Off: no row answers.
+    ann.c->Send(proto::EventTalk{0, w::kQuestId, 0xFF});
+    proto::EventSays none;
+    CHECK_FALSE(ann.c->Expect(none, 300ms));
+
+    CHECK(Say(keeper, proto::ChatKind::All, 1, "", "/event christmas on").result == proto::ChatResult::Ok);
+    // Each server's own Santa before its tree: East's for Ann, West's for Bob; her desk the "Snow Flake Event".
+    const auto santaOf = [&](Player& p) {
+        return Until<proto::EntityAppeared>(p, [&](const proto::EntityAppeared& e) { return e.character.model == kSanta; }).entity;
+    };
+    const std::uint32_t annSanta = santaOf(ann), bobSanta = santaOf(bob);
+    CHECK(annSanta != 0);
+    CHECK(bobSanta != 0);
+    // Snow in the decorated towns.
+    CHECK(Until<proto::WeatherNow>(ann, [](const proto::WeatherNow& n) { return n.kind == 3; }).amount == w::kSnowAmount);
+    CHECK(Until<proto::WeatherNow>(bob, [](const proto::WeatherNow& n) { return n.kind == 3; }).amount == w::kSnowAmount);
+    ann.c->Send(proto::NpcTalk{annSanta});
+    const auto desk = Next<proto::EventDesk>(ann);
+    CHECK(desk.npc == annSanta);
+    CHECK(desk.flagState == 0);
+    REQUIRE(desk.quests.size() == 1);
+    CHECK(desk.quests[0].quest == w::kQuestId);
+    CHECK(desk.quests[0].title == w::kQuestTitle);
+    // Ann: A, then two prizes in one talk (25 snowflakes and 2 pines: 2 rounds), C; then E with 5 left and no pine.
+    ann.c->Send(proto::EventTalk{annSanta, w::kQuestId, 0xFF});
+    const auto a = Next<proto::EventSays>(ann);
+    CHECK(a.text == w::kTalkA);
+    REQUIRE(a.rows.size() == 2);
+    CHECK(a.rows[0] == w::kTalkB);
+    ann.c->Send(proto::EventTalk{annSanta, w::kQuestId, 0});
+    CHECK(Until<proto::EventSays>(ann, [](const proto::EventSays&) { return true; }).text == w::kTalkC);
+    ann.c->Send(proto::EventTalk{annSanta, w::kQuestId, 0});
+    CHECK(Until<proto::EventSays>(ann, [](const proto::EventSays&) { return true; }).text == w::kTalkE);
+    // Bob on West: 20 snowflakes but no pine (the original's rule): E, nothing taken.
+    bob.c->Send(proto::EventTalk{bobSanta, w::kQuestId, 0});
+    CHECK(Until<proto::EventSays>(bob, [](const proto::EventSays&) { return true; }).text == w::kTalkE);
+    const auto countOf = [&](std::int64_t character, std::uint32_t id) {
+        return t.Db()
+            .Query("SELECT coalesce(sum(i.data), 0) FROM _inventory v JOIN _items i ON i.id64 = v.itemid WHERE v.charid = $1 AND i.refitemid = $2",
+                   {character, int(id)})
+            .Int(0, 0);
+    };
+    std::int64_t flakes = -1, pines = -1, won = -1;
+    for (int i = 0; i < 300 && !(flakes == 5 && pines == 0 && won == 2); ++i) {
+        pair.a.pump();
+        flakes = countOf(ann.character, kFlake);
+        pines = countOf(ann.character, kPine);
+        won = 0;
+        for (const std::uint32_t id : prizeIds) won += countOf(ann.character, id);
+    }
+    CHECK(flakes == 5);
+    CHECK(pines == 0);
+    CHECK(won == 2);
+    CHECK(countOf(bob.character, kFlake) == 20);
+
+    // Off: both Santas gone, the row silent.
+    CHECK(Say(keeper, proto::ChatKind::All, 2, "", "/event christmas off").result == proto::ChatResult::Ok);
+    CHECK(Until<proto::EntityGone>(ann, [&](const proto::EntityGone& g) { return g.entity == annSanta; }).entity == annSanta);
+    CHECK(Until<proto::EntityGone>(bob, [&](const proto::EntityGone& g) { return g.entity == bobSanta; }).entity == bobSanta);
+    CHECK(Until<proto::WeatherNow>(ann, [](const proto::WeatherNow& n) { return n.kind != 3; }).kind == 1); // the climate's again
+    bob.c->Send(proto::EventTalk{bobSanta, w::kQuestId, 0xFF});
+    CHECK_FALSE(bob.c->Expect(none, 300ms));
+}
+
+TEST_CASE("A split world: the winter event's missions: a mission counted from East, completed, its increase and the chained summon told on both") {
+    namespace w = game::winter;
+    TestDatabase t;
+    SKIP_WITHOUT_DATABASE(t);
+    SplitWorld split(t);
+    constexpr std::uint32_t kFlake = 28681, kKnight = 990002;
+    // The original's reference tables, two missions of them with small goals: 30001 the exchanges (level 0: a goal of
+    // 100), its reward the hour of EXP/SP +20 %; 30003 its completions (a goal of 1), its reward a monster on East.
+    REQUIRE(t.Db().Query("CREATE TABLE sro_vt_shard._refserverevent (service smallint, id integer, detectingtargettype smallint, "
+                         "detectingtargetid integer, notificationtypedetectingtarget smallint, achievementconditiontype smallint, "
+                         "achievementconditionlevel smallint, achievementcondition integer, rewardtarget smallint, giverewarddelaytime integer, "
+                         "activateclientui smallint)")
+                .Ok());
+    REQUIRE(t.Db().Query("INSERT INTO sro_vt_shard._refserverevent VALUES (1, 30001, 0, 20000, 2, 0, 0, 0, 1, 0, 1), (1, 30003, 1, 30001, 2, 1, 0, 1, 1, 0, 0)").Ok());
+    REQUIRE(t.Db().Query("CREATE TABLE sro_vt_shard._refservereventreward (service smallint, rewardid integer, ownerservereventid integer, "
+                         "refrewardid integer, quantity smallint, rewardclass smallint, masterreward smallint)")
+                .Ok());
+    REQUIRE(t.Db().Query("INSERT INTO sro_vt_shard._refservereventreward VALUES (1, 493, 30001, 0, 1, 1, 1), (1, 495, 30003, $1, 1, 3, 1)", {int(kKnight)}).Ok());
+    REQUIRE(t.Db().Query("CREATE TABLE sro_vt_shard._refservereventreward_expupforplayers (ownerrewardid integer, applytime integer, applyexpratio smallint, applysexpratio smallint)").Ok());
+    REQUIRE(t.Db().Query("INSERT INTO sro_vt_shard._refservereventreward_expupforplayers VALUES (493, 3600, 20, 20)").Ok());
+    REQUIRE(t.Db().Query("CREATE TABLE sro_vt_shard._refservereventreward_spawnmonster (ownerrewardid integer, regionid smallint, posx real, posy real, posz real)").Ok());
+    REQUIRE(t.Db().Query("INSERT INTO sro_vt_shard._refservereventreward_spawnmonster VALUES (495, $1, 1000, 0, 1000)", {int(std::int16_t(kEast))}).Ok());
+    auto characters = std::make_shared<assets::CharacterTable>();
+    assets::ObjectRow knight;
+    knight.refObjId = kKnight;
+    knight.codename = "MOB_T_WINTER_KNIGHT";
+    knight.typeId = {1, 2, 1, 1};
+    knight.level = 1;
+    knight.maxHp = 10;
+    characters->Add(knight);
+    Pair pair(t, &split, [&](server::GameServerConfig& c) {
+        auto rules = Rules();
+        auto items = std::make_shared<assets::ItemTable>(*rules->items);
+        const auto add = [&](std::uint32_t id, std::string_view code, int t3) {
+            assets::ItemRow row;
+            row.refObjId = id;
+            row.codename = std::string(code);
+            row.typeId = {3, 3, decltype(row.typeId[0])(t3), 0};
+            row.inService = true;
+            row.maxStack = 100;
+            items->Add(row);
+        };
+        add(kFlake, w::kSnowflake, 9);
+        std::uint32_t id = 27000;
+        for (const game::SwapPrize& p : w::Prizes()) add(id++, p.item, 3);
+        rules->items = std::move(items);
+        c.rules = rules;
+        c.characters = characters;
+        c.christmasPine = false; // the snowflakes alone
+    });
+    Player keeper = pair.a.Join("Keeper", 30, true, true);
+    Player ann = pair.a.Join("Ann", 40, false);
+    Stand(t, ann, kEast);
+    Player bob = pair.b.Join("Bob", 40, false);
+    Stand(t, bob, kWest);
+    std::string error;
+    REQUIRE(t.Db().Query("DELETE FROM sro_vt_account.sr_online_sessions").Ok());
+    std::vector<server::StoredItem> flakes;
+    for (int i = 0; i < 10; ++i) {
+        server::StoredItem s;
+        s.refId = kFlake;
+        s.quantity = 100;
+        s.counted = true;
+        flakes.push_back(s);
+    }
+    REQUIRE(server::GiveItems(t.Db(), 1, "Ann", flakes, 0, error) == server::GiveResult::Done);
+    REQUIRE(t.Db().Query("INSERT INTO sro_vt_account.sr_online_sessions (jid, shard_id) SELECT userjid, 1 FROM _user WHERE charid = ANY($1::bigint[])",
+                         {std::format("{{{},{},{}}}", keeper.character, ann.character, bob.character)})
+                .Ok());
+    pair.a.Enter(ann);
+    pair.b.Enter(bob);
+
+    // On: the missions from nothing, the gauge's 30001 at 0 of 100 on both servers; its start told.
+    CHECK(Say(keeper, proto::ChatKind::All, 1, "", "/event christmas on").result == proto::ChatResult::Ok);
+    const auto gauge = [](const proto::ServerEventState& s) {
+        for (const auto& m : s.missions) {
+            if (m.id == 30001) return std::optional<proto::ServerEventState::Mission>(m);
+        }
+        return std::optional<proto::ServerEventState::Mission>{};
+    };
+    for (Player* p : {&ann, &bob}) {
+        const auto s = Until<proto::ServerEventState>(*p, [&](const proto::ServerEventState& s) { return s.on && gauge(s).has_value(); });
+        CHECK(gauge(s)->progress == 0);
+        CHECK(gauge(s)->goal == 100);
+        CHECK(gauge(s)->gauge);
+        CHECK(Until<proto::ServerEventNews>(*p, [](const proto::ServerEventNews& n) { return n.kind == proto::ServerEventNewsKind::Start; }).mission == 30001);
+    }
+    // Ann's 1,000 snowflakes: 100 prizes in one talk, the mission's 100: completed once, the next goal 100 again; the
+    // summon's mission completed with it; on West too: the gauge back at 0, the increase's and the summon's news.
+    ann.c->Send(proto::EventTalk{0, w::kQuestId, 0});
+    CHECK(Until<proto::EventSays>(ann, [](const proto::EventSays&) { return true; }).text == w::kTalkC);
+    const auto clear = Until<proto::ServerEventNews>(bob, [](const proto::ServerEventNews& n) { return n.kind == proto::ServerEventNewsKind::Clear; });
+    CHECK(clear.mission == 30001);
+    CHECK(clear.minutes == 60);
+    CHECK(clear.percent == 20);
+    const auto recall = Until<proto::ServerEventNews>(bob, [](const proto::ServerEventNews& n) { return n.kind == proto::ServerEventNewsKind::Recall; });
+    CHECK(recall.mission == 30003);
+    CHECK(recall.previous == 30001);
+    CHECK(Until<proto::ServerEventNews>(ann, [](const proto::ServerEventNews& n) { return n.kind == proto::ServerEventNewsKind::Recall; }).mission == 30003);
+    // (The summon's monster comes when its region's navigation wakes its nest: these servers have none; the live run's.)
+    // The shard's state: 30001 once, nothing left over; 30003 once; the increase running.
+    std::int64_t done = -1, chained = -1, bonus = -1;
+    for (int i = 0; i < 300 && !(done == 1 && chained == 1 && bonus == 1); ++i) {
+        pair.a.pump();
+        done = t.Db().Query("SELECT completionvalue FROM _serverevent WHERE id = 30001 AND progresscount = 0").Int(0, 0);
+        chained = t.Db().Query("SELECT completionvalue FROM _serverevent WHERE id = 30003").Int(0, 0);
+        bonus = t.Db().Query("SELECT count(*) FROM sr_server_event_bonus WHERE rewardid = 493 AND expratio = 20 AND ends > extract(epoch FROM now())").Int(0, 0);
+    }
+    CHECK(done == 1);
+    CHECK(chained == 1);
+    CHECK(bonus == 1);
+    // Off: the end told, the gauge gone.
+    CHECK(Say(keeper, proto::ChatKind::All, 2, "", "/event christmas off").result == proto::ChatResult::Ok);
+    CHECK(Until<proto::ServerEventNews>(bob, [](const proto::ServerEventNews& n) { return n.kind == proto::ServerEventNewsKind::End; }).mission == 30001);
+    CHECK_FALSE(Until<proto::ServerEventState>(bob, [](const proto::ServerEventState& s) { return !s.on; }).on);
+}
+
 TEST_CASE("A split world: the Battle Arena: random score registered on both servers, the match on West (the arena's maps), a kill's 6 points, the result's coins, home") {
     TestDatabase t;
     SKIP_WITHOUT_DATABASE(t);

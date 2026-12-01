@@ -13,6 +13,7 @@
 #include "gui/HudWindows.h"
 #include "play/PlayScreen.h"
 #include "sr/core/Log.h"
+#include "sr/game/WinterEvent.h"
 
 namespace sr::client {
 
@@ -122,7 +123,7 @@ void PlayScreen::FlagFrame(ScreenContext& context) {
         npc->ChooseText(gui_.data().Text("UIIT_STT_NPC_CHATTING_WND_TALKSTART"));
         flagScript_ = FlagScript::None;
         for (const proto::EventDesk::Row& row : desk.quests) {
-            if (row.quest != game::SwapIceTrophies().id) continue;
+            if (row.quest != flagSwapQuest_) continue;
             if (npc->ChooseText(gui_.data().Text(row.title))) flagScript_ = FlagScript::SwapRow;
         }
         if (flagScript_ != FlagScript::SwapRow) core::LogWarning("game: sook-swap: no swap row at So-Ok");
@@ -186,11 +187,14 @@ bool PlayScreen::FlagScriptStep(ScreenContext& context, const std::string& verb,
     };
     if (verb == "ctf-register" || verb == "sook-swap") {
         flagScript_ = verb == "ctf-register" ? FlagScript::Register : FlagScript::Swap;
+        // sook-swap[:QUEST]: the Ice Trophies' by default; 20000 the winter event's (at So-Ok or Santa So-Ok).
+        flagSwapQuest_ = arg.empty() ? game::SwapIceTrophies().id : std::uint16_t(std::strtoul(arg.c_str(), nullptr, 10));
         flagScriptUntil_ = context.time + kFlagScriptWait;
         auto* npc = dynamic_cast<NpcWindow*>(hud_.interface() != nullptr ? hud_.interface()->Window(hud::kNpc) : nullptr);
         if (npc != nullptr && npc->visible && flag_.Desk().npc != 0 && npc->npc() == flag_.Desk().npc) return true; // FlagFrame presses it
         // Her window first, as a click on her: walked up to when far, talked to when near (PlayScreen::Npcs).
-        const std::uint32_t soOk = NearestByCodename([](std::string_view c) { return c == game::flag::kSoOk; });
+        const bool winter = verb == "sook-swap" && flagSwapQuest_ == game::winter::kQuestId;
+        const std::uint32_t soOk = NearestByCodename([&](std::string_view c) { return winter ? game::winter::OffersPrizes(c) : c == game::flag::kSoOk; });
         const game::WorldView::Entity* self = view_.Find(view_.Self());
         const game::WorldView::Entity* her = view_.Find(soOk);
         if (soOk == 0 || self == nullptr || her == nullptr) {

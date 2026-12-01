@@ -62,7 +62,8 @@ using MessageId = std::uint16_t;
 //     (FortressStructureRecord.guild, .guildName); a quest's temple points (QuestRewarded.ap).
 // 20: the client's world in after an entry or a teleport (WorldReady): untouchable until then.
 // 21: the world's seasonal events on (WorldEvents, WorldEventProtocol.h): their decorations in the towns.
-inline constexpr std::uint32_t kProtocolVersion = 21;
+// 22: the server events' missions and news (ServerEventState, ServerEventNews): the winter event's gauge and notices.
+inline constexpr std::uint32_t kProtocolVersion = 22;
 
 // Limits when a field names none.
 inline constexpr std::size_t kMaxString = 1024;

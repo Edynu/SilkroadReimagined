@@ -1,6 +1,7 @@
 #include "screens/WorldScreen.h"
 
 #include "sr/game/NavDungeon.h"
+#include "sr/game/WinterEvent.h"
 
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/quaternion.hpp>
@@ -23,6 +24,7 @@
 #include "audio/GameAudio.h"
 #include "sr/assets/Animation.h"
 #include "sr/assets/FileSystem.h"
+#include "sr/assets/RegionInfo.h"
 #include "sr/core/Log.h"
 #include "sr/core/Path.h"
 #include "sr/core/Trace.h"
@@ -1997,6 +1999,31 @@ void WorldScreen::UpdateWeather(ScreenContext& context, FrameSnapshot& snapshot)
     towards(wetness_, rain, 30.0f, 120.0f);
     towards(snowLying_, snow, 90.0f, 180.0f);
     snapshot.scene.weather.ground = glm::vec4(wetness_, snowLying_, rain, 0.0f);
+    // An event's snow on the ground (ours, whatever the look): the winter event's lands (game::winter::SnowMap) while its
+    // decorations are shown, settling and going over 10 s; the 16 x 16 regions about the camera as a mask (the shaders
+    // fade it out at the lands' edges).
+    const bool winter = snowMap_ && std::find(decorationSets_.begin(), decorationSets_.end(), game::winter::kWorldEvent) != decorationSets_.end();
+    if (settled_) towards(groundSnow_, winter ? 1.0f : 0.0f, 10.0f, 10.0f);
+    else groundSnow_ = winter ? 1.0f : 0.0f; // behind the loading screen: there already
+    if (groundSnow_ > 0.0f && snowMap_) {
+        const int cornerX = static_cast<int>(std::floor(camera_.targetX / assets::kRegionSize)) - 8;
+        const int cornerZ = static_cast<int>(std::floor(camera_.targetZ / assets::kRegionSize)) - 8;
+        std::array<std::uint32_t, 8> mask{};
+        bool any = false;
+        for (int z = 0; z < 16; ++z) {
+            for (int x = 0; x < 16; ++x) {
+                const int rx = streamer_.OriginX() + cornerX + x, ry = streamer_.OriginY() + cornerZ + z;
+                if (rx < 0 || rx > 255 || ry < 0 || ry > 127 || !snowMap_->Covered(static_cast<std::uint16_t>(assets::RegionId(rx, ry)))) continue;
+                const int bit = z * 16 + x;
+                mask[static_cast<std::size_t>(bit >> 5)] |= 1u << (bit & 31);
+                any = true;
+            }
+        }
+        if (any) {
+            snapshot.scene.weather.groundSnow = glm::vec4(groundSnow_, static_cast<float>(cornerX), static_cast<float>(cornerZ), 0.0f);
+            snapshot.scene.weather.groundSnowMask = mask;
+        }
+    }
 }
 
 void WorldScreen::DrawHud(ScreenContext& context, FrameSnapshot& snapshot) {
@@ -2057,6 +2084,7 @@ void WorldScreen::Update(ScreenContext& context, FrameSnapshot& snapshot) {
     lastCamera_ = position;
     if (decorationLoad_ && decorationLoad_->ready.load(std::memory_order_acquire)) {
         auto list = std::make_shared<const std::vector<assets::Decoration>>(std::move(decorationLoad_->list));
+        if (decorationLoad_->snow) snowMap_ = std::move(decorationLoad_->snow);
         decorationLoad_.reset();
         streamer_.SetDecorations(context.assets, std::move(list), snapshot.worldCommands);
     }
@@ -2180,9 +2208,18 @@ void WorldScreen::SetDecorationSets(ScreenContext& context, std::vector<std::str
     decorationSets_ = sets;
     auto load = std::make_shared<DecorationLoad>();
     decorationLoad_ = load; // an earlier one still reading is dropped when it ends
+    const bool readSnow = !snowMap_ && std::find(sets.begin(), sets.end(), game::winter::kWorldEvent) != sets.end();
     context.jobs.Run(
-        [load, sets = std::move(sets), files = &context.files] {
+        [load, sets = std::move(sets), files = &context.files, readSnow] {
             SR_ZONE("world: decorations");
+            if (readSnow) {
+                // The winter event's lands (game::winter::SnowMap) from regioncode.txt.
+                std::string why;
+                auto snow = std::make_shared<game::winter::SnowMap>();
+                snow->Build(assets::LoadRegionCodes(*files, why));
+                if (!why.empty()) core::LogWarning("world: the winter event's snow: {}", why);
+                load->snow = std::move(snow);
+            }
             for (const std::string& set : sets) {
                 const std::string path = assets::DecorationSetPath(set);
                 if (path.empty()) {

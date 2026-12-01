@@ -51,6 +51,7 @@ add_library(sr_game STATIC
     src/Potions.cpp
     src/Places.cpp
     src/FlagWorld.cpp
+    src/WinterEvent.cpp
     src/Arena.cpp
     src/Academy.cpp
     src/AcademyView.cpp src/OpenMarketView.cpp

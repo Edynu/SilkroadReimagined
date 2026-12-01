@@ -1156,6 +1156,19 @@ CREATE TABLE IF NOT EXISTS sr_world_events (
     changedby varchar(64) NOT NULL DEFAULT ''
 );
 )sql"},
+    // The server events' missions (the winter event's; game/WinterEvent.h): the original's _ServerEvent as its import
+    // makes it (a row per mission: its completions, goal, progress), keyed by its id; the running timed increase (ours:
+    // its end, so every game server and a restarted one apply it alike).
+    {32, R"sql(
+CREATE TABLE IF NOT EXISTS _serverevent (
+    id integer NOT NULL, completionvalue integer NOT NULL DEFAULT 0, achievementcondition integer NOT NULL DEFAULT 0,
+    progresscount integer NOT NULL DEFAULT 0
+);
+CREATE UNIQUE INDEX IF NOT EXISTS _serverevent_id ON _serverevent (id);
+CREATE TABLE IF NOT EXISTS sr_server_event_bonus (
+    rewardid integer PRIMARY KEY, missionid integer NOT NULL, expratio integer NOT NULL, spratio integer NOT NULL, ends bigint NOT NULL
+);
+)sql"},
 };
 
 

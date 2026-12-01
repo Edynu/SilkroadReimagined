@@ -35,9 +35,52 @@ static const uint kFrameCameraUp = 784;       // and up
 static const uint kFrameShadowMoving = 800;   // x the moving atlas (bindless; 0 none), y the cascades it holds, z the soft shadows' sun size (0 none), w their widest penumbra
 static const uint kFrameShadowRanges = 816;   // world depth of cascade i's depth range (0..1 along the light)
 static const uint kFrameShadowSoft = 832;     // x, y: a caster this high lightens its shadow this much; z, w: the terminator's fade (N.L)
-static const uint kFramePointLights = 848;    // position, diffuse, ambient, attenuation (a0, a1, a2)
+static const uint kFrameGroundSnow = 848;     // ours: an event's snow on the ground: x strength, y, z the mask's south-west region
+static const uint kFrameGroundSnowMask = 864; // its 16 x 16 regions a bit (bit z * 16 + x), 8 uints
+static const uint kFramePointLights = 896;    // position, diffuse, ambient, attenuation (a0, a1, a2)
 
 float4 FrameValue(uint64_t frame, uint offset) { return vk::RawBufferLoad<float4>(frame + offset, 16); }
+
+// A smooth value noise over a plane (0..1): a hash at the lattice's corners, eased between them.
+float FrameHash(float2 p) { return frac(sin(dot(p, float2(127.1, 311.7))) * 43758.5453); }
+float FrameNoise(float2 p) {
+    const float2 i = floor(p);
+    float2 f = p - i;
+    f = f * f * (3.0 - 2.0 * f);
+    return lerp(lerp(FrameHash(i), FrameHash(i + float2(1.0, 0.0)), f.x), lerp(FrameHash(i + float2(0.0, 1.0)), FrameHash(i + 1.0), f.x), f.y);
+}
+
+// The snow's colour as the frame lights it (ours: an event's snow and the Modern weather's alike, on the terrain and the
+// objects): the objects' light on what faces up (their ambient and 0.7 of the light), so one white over both, bluish
+// at night; the local light (lightmaps, shadows) only shades it.
+float3 FrameSnowLight(uint64_t frame) {
+    const float3 light = FrameValue(frame, kFrameObjectAmbient).rgb + FrameValue(frame, kFrameDiffuse).rgb * 0.7;
+    return saturate(float3(0.92, 0.94, 0.98) * light * 1.05);
+}
+
+// One region of the ground snow's mask (0 outside it).
+float FrameGroundSnowRegion(uint64_t frame, int2 r) {
+    if (any(r < 0) || any(r > 15)) return 0.0;
+    const uint bit = uint(r.y * 16 + r.x);
+    return float((vk::RawBufferLoad<uint>(frame + kFrameGroundSnowMask + (bit >> 5) * 4, 4) >> (bit & 31)) & 1);
+}
+
+// How much of an event's snow covers the ground at `world` (0..1; before what faces up takes it): the mask's regions
+// blended between their centres, so the cover fades out over a quarter of a region on each side of a snowy region's
+// edge, in patches.
+float FrameGroundSnow(uint64_t frame, float3 world) {
+    const float4 g = FrameValue(frame, kFrameGroundSnow);
+    if (g.x <= 0.0) return 0.0;
+    const float2 p = world.xz / 1920.0 - g.yz - 0.5;
+    const float2 base = floor(p), f = p - base;
+    const int2 i = int2(base);
+    const float v = lerp(lerp(FrameGroundSnowRegion(frame, i), FrameGroundSnowRegion(frame, i + int2(1, 0)), f.x),
+                         lerp(FrameGroundSnowRegion(frame, i + int2(0, 1)), FrameGroundSnowRegion(frame, i + int2(1, 1)), f.x), f.y);
+    const float edge = smoothstep(0.25, 0.75, v);
+    if (edge <= 0.0) return 0.0;
+    const float patches = lerp(0.75, 1.0, FrameNoise(world.xz / 60.0)) * lerp(0.88, 1.0, FrameNoise(world.xz / 9.0));
+    return g.x * edge * patches;
+}
 
 // A gather's four depth tests at `depth` (1 lit): x the left bottom texel, y the right bottom, z the right top, w the left top.
 float4 ShadowTests(float4 d, float depth) { return float4(depth <= d.x, depth <= d.y, depth <= d.z, depth <= d.w); }

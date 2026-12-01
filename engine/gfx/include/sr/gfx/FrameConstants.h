@@ -107,8 +107,13 @@ struct FrameConstants {
     // 832: x, y: a caster this high (world units, and higher) lightens its shadow by this much (0..1); z, w: the
     // terminator's fade, the N.L where a surface is wholly in its own shadow and where that starts.
     glm::vec4 shadowSoft{0.0f};
+    // 848: an event's snow on the ground (ours: the winter event's towns, whatever the look): x its strength (0..1), y, z
+    // the mask's south-west region (origin-relative region indices). 864, 880: the mask, 16 x 16 regions a bit each (bit
+    // z * 16 + x), as 8 uints.
+    glm::vec4 groundSnow{0.0f};
+    glm::uvec4 groundSnowMask[2]{};
 };
-static_assert(sizeof(FrameConstants) == 848);
+static_assert(sizeof(FrameConstants) == 896);
 
 FrameConstants MakeFrameConstants(const glm::mat4& viewProj, const glm::vec3& camera, const SceneLighting& lighting, double seconds,
                                   std::size_t pointLights = 0);

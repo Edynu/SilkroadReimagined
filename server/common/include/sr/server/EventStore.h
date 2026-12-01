@@ -51,4 +51,48 @@ bool LoadWorldEvents(Database& db, std::vector<std::string>& active, std::string
 // One switched on or off (its row made the first time), and by whom.
 bool SetWorldEvent(Database& db, const std::string& name, bool active, const std::string& by, std::string& error);
 
+// The server events' missions (game/WinterEvent.h; docs/re/81-winter-event.md section 8): the original's reference
+// (_RefServerEvent, its rewards _RefServerEventReward, _RefServerEventReward_ExpUPForPlayers, _RefServerEventReward_
+// SpawnMonster; none when the database has no such tables) and its state (_ServerEvent).
+struct ServerEventRef {
+    std::uint32_t id = 0;
+    int detectingType = 0;           // 0 a coded quest's reports, 1 another mission's completions
+    std::uint32_t detectingTarget = 0;
+    int notification = 0;            // which of the quest's reports it counts
+    int conditionType = 0, conditionLevel = 0, condition = 0;
+    int rewardTarget = 0;            // 1 everyone, 2 the one whose report completed it
+    int delaySeconds = 0;            // GiveRewardDelayTime
+    bool gauge = false;              // ActivateClientUI
+    struct Reward {
+        std::uint32_t rewardId = 0, refId = 0;
+        int rewardClass = 0;         // 1 a timed increase for everyone, 2 a skill on the target, 3 a monster at a place
+        bool master = false;
+        int applySeconds = 0, expRatio = 0, spRatio = 0; // class 1
+        std::uint16_t region = 0;                        // class 3
+        float x = 0, y = 0, z = 0;
+    };
+    std::vector<Reward> rewards;
+};
+bool LoadServerEventRefs(Database& db, std::vector<ServerEventRef>& out, std::string& error);
+struct ServerEventRow {
+    std::uint32_t id = 0, completions = 0, goal = 0, progress = 0;
+};
+bool LoadServerEvents(Database& db, std::vector<ServerEventRow>& out, std::string& error);
+bool SaveServerEvent(Database& db, const ServerEventRow& row, std::string& error);
+// `amount` more progress on a mission, under its row's lock: its completions taken out (as often as the progress holds
+// the goal, the rest kept) and, when one is, its goal set again from `online` (game::winter::MissionGoal). `completed`
+// the completions now.
+bool AddServerEventProgress(Database& db, const ServerEventRef& ref, std::uint32_t amount, int online, ServerEventRow& after,
+                            std::uint32_t& completed, std::string& error);
+// The players online in the shard (their sessions).
+int OnlinePlayers(Database& db);
+// The running timed increase (a class-1 reward): its end in Unix seconds; none: ends 0.
+struct ServerEventBonus {
+    std::uint32_t rewardId = 0, mission = 0;
+    int expRatio = 0, spRatio = 0;
+    std::int64_t ends = 0;
+};
+bool SaveServerEventBonus(Database& db, const ServerEventBonus& bonus, std::string& error);
+bool LoadServerEventBonus(Database& db, std::vector<ServerEventBonus>& out, std::string& error);
+
 } // namespace sr::server

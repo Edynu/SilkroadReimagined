@@ -242,6 +242,9 @@ private:
     game::proto::WeatherNow weather_;
     // The world's events on (proto::WorldEvents): their decoration sets in each place's world.
     std::vector<std::string> worldEvents_;
+    // The winter event's missions (proto::ServerEventState): the gauge's.
+    std::map<std::uint32_t, game::proto::ServerEventState::Mission> missions_;
+    bool missionsOn_ = false;
     // The game clock carried from place to place (the original's runs on through teleports): hours and day; < 0 hours: not
     // yet (the client's own from 00:00 at its first place, as the original's starts, until the server's WorldClock).
     double clockHours_ = -1.0;
@@ -845,6 +848,7 @@ private:
     enum class FlagScript : std::uint8_t { None, Register, Swap, SwapRow };
     FlagScript flagScript_ = FlagScript::None;
     double flagScriptUntil_ = 0.0;
+    std::uint16_t flagSwapQuest_ = 0; // sook-swap's quest (its desk row)
     int flagWalkTries_ = 0; // ctf-walk's repeats
     std::string snapName_; // the script's snap:NAME: a picture of the next frame, the run going on (--snap-dir)
     void HandleEvent(ScreenContext& context, const game::proto::EventEvent& event);

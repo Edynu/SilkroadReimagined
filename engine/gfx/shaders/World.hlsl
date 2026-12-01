@@ -245,8 +245,9 @@ float3 ObjectColor(VSOutput input, float3 albedo, float3 normal, out float shado
     }
     float3 color = albedo * saturate(lit);
     // Lightmapped meshes: lit like the rest, then times the baked light, doubled.
+    float3 baked = 0.5;
     if (input.lightmap != 0) {
-        const float3 baked = gTextures[NonUniformResourceIndex(input.lightmap)].Sample(gSamplers[0], input.lightmapUv).rgb;
+        baked = gTextures[NonUniformResourceIndex(input.lightmap)].Sample(gSamplers[0], input.lightmapUv).rgb;
         color = saturate(color * baked * 2.0);
     }
     if (!glowing) color += albedo * effectLight;
@@ -255,21 +256,46 @@ float3 ObjectColor(VSOutput input, float3 albedo, float3 normal, out float shado
     if (cascaded && !glowing) color *= lerp(0.5, 1.0, shadow);
     // Modern: the lit windows above 1, so the bloom spills their light.
     if (glowing && modern.w > 0.5) color *= 2.2;
-    // The Modern weather (0 with the Original's), on the map's objects (not the characters): snow lying on what faces
-    // up, lit as the object is; wet, what faces up darkens under the rain and takes the light's glint.
+    // The Modern weather (0 with the Original's), on the map's objects and plants (not the characters): snow lying on what faces
+    // up; wet, what faces up darkens under the rain and takes the light's glint. An event's snow (ours, any look: the
+    // winter event's lands) as the same snow, fuller.
     const float4 weather = FrameValue(pc.frame, kFrameWeather);
-    if (input.skinned == 0 && !glowing) {
-        if (weather.y > 0.0) {
-            // At most half, the object's own pattern kept under it.
-            const float pattern = saturate(dot(albedo, float3(0.299, 0.587, 0.114)) * 1.6);
-            color = lerp(color, saturate(float3(0.92, 0.94, 0.98) * saturate(lit) * lerp(0.75, 1.1, pattern)), weather.y * saturate(normal.y * 2.5 - 1.4) * 0.5);
+    // What faces up by the surface's own slope too (its face as the camera sees it): hanging flags whose normals point
+    // up take no snow. A plant's leaves (kMaterialFoliage) by their normals alone, which round the crown: its top.
+    float3 face = cross(ddy(input.world), ddx(input.world));
+    face = length(face) > 1e-8 ? normalize(face) : normal;
+    if (dot(face, FrameValue(pc.frame, kFrameCamera).xyz - input.world) < 0.0) face = -face;
+    // The animated trees are skinned as the characters are: their leaves take it too. Our Christmas trees take none
+    // (gfx::kMaterialNoSnow).
+    const bool foliage = (input.material & 8) != 0;
+    if ((input.skinned == 0 || foliage) && !glowing && (input.material & (1u << 28)) == 0) {
+        // A roof's slope holds it (from about 65 degrees off level; whole from 35). Leaves are frosted almost white
+        // whichever way they face (leaf cards face every way); a plant's bark, often in the leaves' texture, as any
+        // object: a leaf is where the texture's alpha has holes around it (its alpha at a coarse mip under 1), bark solid.
+        const float slope = saturate(min(normal.y, face.y) * 2.6 - 1.1);
+        float up = slope;
+        if (foliage) {
+            const float coarse = gTextures[NonUniformResourceIndex(input.texture)].SampleBias(gSamplers[0], input.uv, 3.0).a;
+            up = lerp(slope, 1.0, saturate((1.0 - coarse) * 4.0));
+        }
+        const float snow = max(weather.y * 0.5, FrameGroundSnow(pc.frame, input.world) * (foliage ? 0.88 : 0.8)) * up;
+        if (snow > 0.0) {
+            // At most half (the event's: 80 %, leaves 88 %), lit as the terrain's snow is (FrameSnowLight), so the two
+            // match; the object's own pattern a little in it, half its lightmap's shade, its shadow. A crown's own: its
+            // leaves' dark texture and their shade of each other kept out (a dark pine's snow is as white as a roof's).
+            const float pattern = foliage ? 1.0 : saturate(dot(albedo, float3(0.299, 0.587, 0.114)) * 1.6);
+            float shade = input.lightmap != 0 ? lerp(1.0, saturate(dot(baked, float3(0.299, 0.587, 0.114)) * 2.0), 0.5)
+                                              : lerp(foliage ? 0.9 : 0.8, 1.0, saturate(dot(normal, light)));
+            if (cascaded) shade *= lerp(foliage ? 0.8 : 0.6, 1.0, shadow);
+            const float3 white = FrameSnowLight(pc.frame) * lerp(0.82, 1.0, pattern) * shade + effectLight * 0.9;
+            color = lerp(color, white, snow);
         }
         if (weather.x > 0.0) {
-            const float up = saturate(normal.y * 2.0 - 0.6);
-            color *= lerp(1.0, 0.7, weather.x * up);
+            const float wetUp = saturate(normal.y * 2.0 - 0.6);
+            color *= lerp(1.0, 0.7, weather.x * wetUp);
             const float3 v = normalize(FrameValue(pc.frame, kFrameCamera).xyz - input.world);
             const float3 h = normalize(normalize(light + float3(0.0, 1e-4, 0.0)) + v);
-            color += FrameValue(pc.frame, kFrameSunColour).rgb * pow(saturate(dot(normal, h)), 70.0) * weather.x * up * 0.35;
+            color += FrameValue(pc.frame, kFrameSunColour).rgb * pow(saturate(dot(normal, h)), 70.0) * weather.x * wetUp * 0.35;
         }
     }
     return color;

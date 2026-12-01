@@ -92,6 +92,10 @@
 #include "sr/game/WorldProtocol.h"
 #include "sr/game/Weather.h"
 
+namespace sr::game::winter {
+class SnowMap;
+}
+
 namespace sr::client {
 
 class WorldScreen final : public Screen {
@@ -342,9 +346,11 @@ private:
     struct DecorationLoad {
         std::atomic<bool> ready{false};
         std::vector<assets::Decoration> list;
+        std::shared_ptr<const game::winter::SnowMap> snow; // the winter event's lands, read with its set the first time
     };
     std::vector<std::string> decorationSets_;
     std::shared_ptr<DecorationLoad> decorationLoad_;
+    std::shared_ptr<const game::winter::SnowMap> snowMap_; // where the winter event's snow lies (once read)
     std::optional<Backdrop> backdrop_;
     gfx::AssetStore* assets_ = nullptr; // a backdrop's, for the stage
     bool settled_ = false;
@@ -403,6 +409,7 @@ private:
     // Weather (C4c).
     game::Weather weather_;
     float wetness_ = 0.0f, snowLying_ = 0.0f; // the ground under the weather (UpdateWeather)
+    float groundSnow_ = 0.0f;                 // an event's snow on the ground (the winter event's towns), 0..1
     WeatherEffect weatherEffect_;
     double lightningAt_ = -1.0;
 

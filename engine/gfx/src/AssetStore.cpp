@@ -24,6 +24,28 @@ namespace sr::gfx {
 
 namespace {
 
+// A Christmas tree of our decorations (kMaterialNoSnow): under an x_mas folder, "tree" in its name.
+bool IsChristmasTree(std::string_view path) {
+    return path.find("\\x_mas\\") != std::string_view::npos && path.substr(path.find_last_of('\\') + 1).find("tree") != std::string_view::npos;
+}
+
+// A plant's mesh (its cut-out or blended parts are kMaterialFoliage): under prim\mesh\nature\, or a tree kept with the
+// buildings (cj_inn_oldtree_bran, cj_bridge_treea, cj_monhouse_tree2): a word of its file's name that starts or ends
+// with "tree" (not "street"); never a Christmas tree (it neither sways nor frosts).
+bool IsPlantMesh(std::string_view path) {
+    if (path.find("\\x_mas\\") != std::string_view::npos) return false;
+    if (path.find("\\nature\\") != std::string_view::npos) return true;
+    std::string_view name = path.substr(path.find_last_of('\\') + 1);
+    name = name.substr(0, name.find('.'));
+    while (!name.empty()) {
+        const std::size_t end = std::min(name.find('_'), name.size());
+        const std::string_view word = name.substr(0, end);
+        if (word.starts_with("tree") || word.ends_with("tree")) return true;
+        name.remove_prefix(std::min(end + 1, name.size()));
+    }
+    return false;
+}
+
 using Clock = std::chrono::steady_clock;
 // Promotion and eviction each stop after this long in a frame.
 constexpr std::chrono::microseconds kUpdateStepBudget{200};
@@ -438,7 +460,9 @@ void AssetStore::LoadModel(AssetId id, Record& r) {
             if ((flags & 0x8u) != 0) p.materialFlags |= kMaterialNightLight;
             if (part.overSkin) p.materialFlags |= kMaterialOverSkin;
             if ((flags & 0x1u) != 0) p.materialFlags |= kMaterialTwoSided;
-            if (core::NormalizeAssetPath(part.meshPath).find("\\nature\\") != std::string::npos) p.materialFlags |= kMaterialFoliage;
+            const std::string meshPath = core::NormalizeAssetPath(part.meshPath);
+            if (IsPlantMesh(meshPath)) p.materialFlags |= kMaterialFoliage;
+            if (IsChristmasTree(meshPath)) p.materialFlags |= kMaterialNoSnow;
             std::copy(std::begin(part.material.diffuse), std::end(part.material.diffuse), p.diffuse.begin());
             const assets::AmbientLook& look = part.ambient;
             if (look.blended) {
@@ -483,8 +507,7 @@ void AssetStore::LoadModel(AssetId id, Record& r) {
             }
         }
         // A plant sways its leaves alone (cut out or blended), never its trunk.
-        if ((p.materialFlags & (kMaterialAlphaTest | kMaterialBlended)) == 0) p.materialFlags &= ~kMaterialFoliage;
-        info->triangles += p.indexCount / 3;
+        if ((p.materialFlags & (kMaterialAlphaTest | kMaterialBlended)) == 0) p.materialFlags &= ~kMaterialFoliage;        info->triangles += p.indexCount / 3;
         info->parts.push_back(std::move(p));
         pending->boneRemap.push_back(std::move(remap));
     }

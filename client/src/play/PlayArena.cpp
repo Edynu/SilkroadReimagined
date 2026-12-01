@@ -99,6 +99,7 @@ bool PlayScreen::TalkToNearest(ScreenContext& context, std::string_view codename
 
 void PlayScreen::ArenaFrame(ScreenContext& context) {
     ArenaWindows(hudContext_); // the score, rank and result windows as the view has them (HudArena.cpp)
+    ServerEventWindow(hudContext_); // the winter event's count gauge by the minimap (HudServerEvent.cpp)
     if (arenaScript_ == ArenaScript::None || replay_) return;
     if (context.time > arenaScriptUntil_) {
         core::LogWarning("game: arena: the manager's window did not come");

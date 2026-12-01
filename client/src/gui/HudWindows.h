@@ -366,6 +366,13 @@ struct HudContext {
     // timer, the manager's desk; null: none); its requests go by eventRequest; a line of it (the system messages, or the
     // big notice).
     game::ArenaView* arena = nullptr;
+    // The winter event's count gauge by the minimap (HudServerEvent.cpp): the mission it shows, its progress and goal;
+    // closed by its X until the missions stop.
+    struct ServerEventGauge {
+        bool shown = false, closed = false;
+        std::uint32_t mission = 0, progress = 0, goal = 0;
+    };
+    ServerEventGauge serverEvent;
     std::function<void(const game::ArenaView::Line& line)> arenaLine;
 
     std::string Text(const std::string& key) const { return text ? text(key) : key; }
@@ -1620,6 +1627,9 @@ void OpenArenaRule(HudContext& context, std::uint8_t mode, std::uint16_t kinds, 
 void OpenArenaGuild(HudContext& context, std::uint16_t kinds);
 void CloseArenaRegistration(HudContext& context);
 void ArenaWindows(HudContext& context);
+// The winter event's count gauge by the minimap (HudServerEvent.cpp): made and placed as `serverEvent` has it, each frame.
+void RegisterServerEventWindow(ui::Interface& ui, HudContext& context);
+void ServerEventWindow(HudContext& context);
 std::string ArenaLineText(const HudContext& context, const game::ArenaView::Line& line);
 // Script steps: the rule window's kind row picked (and Register pressed: its confirm box asked); the guild window's
 // members of those names moved right (then Confirm); the result window closed. False: not shown or not found.

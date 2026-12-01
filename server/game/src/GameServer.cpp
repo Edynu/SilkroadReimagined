@@ -37,6 +37,7 @@
 #include "sr/game/Skills.h"
 #include "sr/game/Storage.h"
 #include "sr/game/LobbyProtocol.h"
+#include "sr/game/WinterEvent.h"
 #include "sr/game/WorldEventProtocol.h"
 #include "sr/game/WorldProtocol.h"
 #include "sr/game/StallProtocol.h"
@@ -1620,13 +1621,14 @@ struct GameServer::State : SkillHost, PartyHost, GuildHost, FortressHost, Commun
         int highestMastery = 0;
         for (const auto& [mastery, level] : player.book.masteries) highestMastery = std::max(highestMastery, int(level));
         const game::MasteryGapRates gapRates = game::MasteryGapRatesOf(player.level, highestMastery);
-        std::uint64_t experience = std::uint64_t(std::llround(base * gapRates.experience * config.rates.experience));
+        // The winter event's mission increase while it runs (MissionExpPercent: EXP and SP + its percent).
+        std::uint64_t experience = std::uint64_t(std::llround(base * gapRates.experience * config.rates.experience * MissionExpPercent(false) / 100.0));
         if (base > 0.0 && config.rates.experience > 0.0) experience = std::max<std::uint64_t>(1, experience);
         const std::size_t basisLevel = std::size_t(std::max(1, player.level));
         const double basis = basisLevel < config.monsterExperience.size() && config.monsterExperience[basisLevel] > 0
                                  ? double(config.monsterExperience[basisLevel])
                                  : std::max(1.0, double(row.experience));
-        std::uint32_t skill = std::uint32_t(std::llround(base * gapRates.skill * 100.0 / basis * config.rates.skillExperience));
+        std::uint32_t skill = std::uint32_t(std::llround(base * gapRates.skill * 100.0 / basis * config.rates.skillExperience * MissionExpPercent(true) / 100.0));
         // A socket stone's 'spi' (the keeper's 0xC2): trunc(the kill's SP x min(it, 100) / 100) more.
         if (const int spi = int(player.combat.Sheet().Value(0xC2, 0.0f)); spi > 0 && skill > 0) {
             skill += std::uint32_t(std::trunc(double(skill) * double(std::min(spi, 100)) / 100.0));
@@ -2171,8 +2173,20 @@ struct GameServer::State : SkillHost, PartyHost, GuildHost, FortressHost, Commun
                         if (drop.gold > 0) drop.gold = std::uint64_t(std::trunc(double(drop.gold) * (1.0 + double(gdr) / 100.0)));
                     }
                 }
+                // The winter event's snowflake (game/WinterEvent.h): a Snow Slave's one more, on rand % 101 <= 50 (the
+                // rates do not scale it).
+                if (winterOn && row->codename == game::winter::kSnowman && config.rules && config.rules->items &&
+                    std::uniform_int_distribution<int>(0, 100)(fightRandom) <= game::winter::kSnowflakeRoll) {
+                    if (const assets::ItemRow* flake = config.rules->items->Find(game::winter::kSnowflake)) {
+                        loot.push_back({config.drops->Instance(*flake, 1, 0, fightRandom), 0});
+                    }
+                }
                 DropLoot(where->position, killer->selected, std::move(loot), d.rarity);
             }
+        }
+        // A Snow Slave's kill: the winter quest's kill report (the snowmen's mission).
+        if (winterOn && row->codename == game::winter::kSnowman) {
+            if (PlayerWorld* killer = PlayerByEntity(kill.owner)) ReportMission(game::winter::kKillNotification, 1, killer->selected, killer->name);
         }
         for (const Parties::KillShare& share : kill.shares) {
             PlayerWorld* other = PlayerByEntity(share.entity);
@@ -5429,8 +5443,13 @@ struct GameServer::State : SkillHost, PartyHost, GuildHost, FortressHost, Commun
     std::vector<std::string> worldEvents; // on, sorted
     std::string worldEventChannel;
     void TellWorldEvents(std::uint64_t peerId, PlayerWorld& p, const std::string& started) {
+        const bool entry = !p.worldEventsTold;
         p.worldEventsTold = true;
-        if (Peer* peer = peers->Find(peerId)) SendMessage(*peer->connection, proto::WorldEvents{worldEvents, started});
+        Peer* peer = peers->Find(peerId);
+        if (peer == nullptr) return;
+        SendMessage(*peer->connection, proto::WorldEvents{worldEvents, started});
+        // At its entry, the winter event's missions as they stand (its gauge).
+        if (entry && winterOn && !missions.empty()) SendMessage(*peer->connection, MissionState(true));
     }
     void TickWorldEvents() {
         for (auto& [peerId, p] : players) {
@@ -5450,17 +5469,254 @@ struct GameServer::State : SkillHost, PartyHost, GuildHost, FortressHost, Commun
         if (on) worldEvents.insert(at, name);
         else worldEvents.erase(at);
         core::LogInfo("{}: the world's event {} {}", config.name, name, on ? "on" : "off");
+        ApplyWorldEvents();
         for (auto& [peerId, p] : players) {
             if (p.entity != 0) TellWorldEvents(peerId, p, on ? name : std::string());
         }
     }
+    // The winter event (game/WinterEvent.h) under "christmas": half of the champion hatches in the open world as Snow
+    // Slaves, their snowflakes (ShareKill), the "Snow Flake Event" at Event So-Ok and at Santa So-Ok (FlagWorlds), Santa
+    // So-Ok before the trees of the towns this server holds.
+    bool winterOn = false;
+    game::winter::SnowMap snowMap; // where its snow falls (regioncode.txt's lands)
+    std::vector<GameServerConfig::NpcSpawn> santaSpawns; // her places here (made once: `npcs` points into it)
+    std::vector<std::uint32_t> santaNpcs;                 // her entities while the event is on
+    void ApplyWorldEvents() {
+        namespace w = game::winter;
+        const bool on = std::binary_search(worldEvents.begin(), worldEvents.end(), std::string(w::kWorldEvent));
+        if (on == winterOn) return;
+        winterOn = on;
+        if (monsters) {
+            std::vector<Monsters::HatchReplacement> rows;
+            if (const assets::ObjectRow* snowman = config.characters ? config.characters->Find(w::kSnowman) : nullptr; on && snowman != nullptr) {
+                rows.push_back({snowman->refObjId, w::kReplacedGrade, w::kSnowmanGrade, w::kSnowmanWeight});
+            }
+            monsters->SetHatchReplacements(std::move(rows));
+        }
+        if (flagWorlds) flagWorlds->SetWinterEvent(on, config.christmasPine);
+        if (!world) return;
+        if (santaSpawns.empty()) {
+            const assets::ObjectRow* santa = config.characters ? config.characters->Find(w::kSantaSoOk) : nullptr;
+            for (const w::Place& p : w::SantaPlaces()) {
+                if (santa == nullptr || OwnerOf(p.position.region) != config.id) continue;
+                GameServerConfig::NpcSpawn spawn;
+                spawn.refObjId = santa->refObjId;
+                spawn.codename = std::string(w::kSantaSoOk);
+                spawn.position = p.position;
+                spawn.yaw = p.yaw;
+                santaSpawns.push_back(std::move(spawn));
+            }
+        }
+        for (const std::uint32_t entity : santaNpcs) {
+            npcs.erase(entity);
+            world->Leave(entity);
+        }
+        santaNpcs.clear();
+        if (on) {
+            for (const GameServerConfig::NpcSpawn& spawn : santaSpawns) {
+                const std::uint32_t entity = world->AddNpc(spawn.refObjId, spawn.position, spawn.yaw);
+                if (entity == 0) continue;
+                npcs[entity] = &spawn;
+                santaNpcs.push_back(entity);
+            }
+        }
+        core::LogInfo("{}: the winter event {} ({} Santa So-Ok here{})", config.name, on ? "on" : "off", santaNpcs.size(),
+                      config.christmasPine ? "" : ", no pine a prize");
+        // Its missions begun or ended: the players' news ("(%s) has been started." / "... ended.", the players' missions)
+        // and the gauge shown or taken away.
+        for (const ServerEventRef& r : missionRefs) {
+            if (r.detectingType != 0) continue;
+            TellWorld(proto::ServerEventNews{on ? proto::ServerEventNewsKind::Start : proto::ServerEventNewsKind::End, r.id, 0, {}, 0, 0});
+        }
+        if (!missionRefs.empty()) TellWorld(MissionState(on));
+    }
+    // --- The server events (the winter event's missions; game/WinterEvent.h, docs/re/81-winter-event.md section 8): the
+    // original's _RefServerEvent rows; their state the shard's _ServerEvent, counted in one locked job by the server that
+    // gets a report, every server told over sr_missions_<shard> ("S id progress goal completions" lines, "C id times
+    // character name" a completion) and giving the rewards after the mission's delay (the timed increase to everyone, the
+    // skill to the winner where he plays, the summons on the servers holding their places).
+    std::vector<ServerEventRef> missionRefs;
+    std::map<std::uint32_t, ServerEventRow> missions;
+    std::string missionChannel;
+    struct PendingReward {
+        Clock::time_point at;
+        std::uint32_t mission = 0, times = 0;
+        std::int64_t winner = 0;
+        std::string winnerName;
+    };
+    std::vector<PendingReward> pendingRewards;
+    ServerEventBonus missionBonus; // the running timed increase (ends 0: none)
+    const ServerEventRef* MissionRef(std::uint32_t id) const {
+        const auto it = std::find_if(missionRefs.begin(), missionRefs.end(), [&](const ServerEventRef& r) { return r.id == id; });
+        return it != missionRefs.end() ? &*it : nullptr;
+    }
+    proto::ServerEventState MissionState(bool on) const {
+        proto::ServerEventState s;
+        s.on = on;
+        for (const auto& [id, row] : missions) {
+            const ServerEventRef* ref = MissionRef(id);
+            s.missions.push_back({id, row.progress, row.goal, ref != nullptr && ref->gauge});
+        }
+        return s;
+    }
+    template <typename Message>
+    void TellWorld(const Message& m) {
+        for (auto& [peerId, p] : players) {
+            if (p.entity == 0) continue;
+            if (Peer* peer = peers->Find(peerId)) SendMessage(*peer->connection, m);
+        }
+    }
+    // A report of the winter quest (kill 1, exchange 2) by a player: the missions counting it, and on through their
+    // completions, in one job.
+    void ReportMission(int notification, std::uint32_t amount, std::int64_t character, std::string name) {
+        if (!winterOn || missionRefs.empty() || amount == 0) return;
+        database.Submit([this, refs = missionRefs, notification, amount, character, name = std::move(name), channel = missionChannel](Database& db) {
+            const int online = OnlinePlayers(db);
+            std::vector<std::pair<std::uint32_t, std::uint32_t>> work;
+            for (const ServerEventRef& r : refs) {
+                if (r.detectingType == 0 && r.detectingTarget == game::winter::kQuestId && r.notification == notification) work.push_back({r.id, amount});
+            }
+            std::string payload;
+            for (std::size_t i = 0; i < work.size() && i < 16; ++i) {
+                const auto ref = std::find_if(refs.begin(), refs.end(), [&](const ServerEventRef& r) { return r.id == work[i].first; });
+                if (ref == refs.end()) continue;
+                ServerEventRow after;
+                std::uint32_t done = 0;
+                std::string error;
+                if (!AddServerEventProgress(db, *ref, work[i].second, online, after, done, error)) {
+                    core::LogWarning("{}: the mission {}: {}", config.name, ref->id, error);
+                    continue;
+                }
+                payload += std::format("S\t{}\t{}\t{}\t{}\n", after.id, after.progress, after.goal, after.completions);
+                if (done == 0) continue;
+                payload += std::format("C\t{}\t{}\t{}\t{}\n", after.id, done, character, name);
+                for (const ServerEventRef& next : refs) {
+                    if (next.detectingType == 1 && next.detectingTarget == ref->id) work.push_back({next.id, done});
+                }
+            }
+            if (payload.empty()) return;
+            if (!channel.empty()) Notify(db, channel, payload);
+            else completions->Post([this, payload] { MissionBusMessage(payload); });
+        });
+    }
+    void MissionBusMessage(const std::string& payload) {
+        proto::ServerEventState changed;
+        std::size_t at = 0;
+        while (at < payload.size()) {
+            const std::size_t end = std::min(payload.find('\n', at), payload.size());
+            std::vector<std::string> f;
+            for (std::size_t p = at; p <= end;) {
+                const std::size_t tab = std::min(payload.find('\t', p), end);
+                f.emplace_back(payload.substr(p, tab - p));
+                p = tab + 1;
+            }
+            at = end + 1;
+            if (f.size() >= 5 && f[0] == "S") {
+                ServerEventRow row{std::uint32_t(std::stoul(f[1])), std::uint32_t(std::stoul(f[4])), std::uint32_t(std::stoul(f[3])),
+                                   std::uint32_t(std::stoul(f[2]))};
+                missions[row.id] = row;
+                const ServerEventRef* ref = MissionRef(row.id);
+                changed.missions.push_back({row.id, row.progress, row.goal, ref != nullptr && ref->gauge});
+            } else if (f.size() >= 5 && f[0] == "C") {
+                const ServerEventRef* ref = MissionRef(std::uint32_t(std::stoul(f[1])));
+                if (ref == nullptr) continue;
+                pendingRewards.push_back({Clock::now() + std::chrono::seconds(std::max(0, ref->delaySeconds)), ref->id,
+                                          std::uint32_t(std::stoul(f[2])), std::stoll(f[3]), f[4]});
+                core::LogInfo("{}: the mission {} completed x{} by {}", config.name, ref->id, f[2], f[4]);
+            }
+        }
+        if (winterOn && !changed.missions.empty()) TellWorld(changed);
+    }
+    // The rewards whose delay has passed.
+    void TickMissions(Clock::time_point now) {
+        for (std::size_t i = 0; i < pendingRewards.size();) {
+            if (pendingRewards[i].at > now) {
+                ++i;
+                continue;
+            }
+            const PendingReward p = pendingRewards[i];
+            pendingRewards.erase(pendingRewards.begin() + std::ptrdiff_t(i));
+            GiveMissionReward(p);
+        }
+    }
+    void GiveMissionReward(const PendingReward& p) {
+        const ServerEventRef* ref = MissionRef(p.mission);
+        if (ref == nullptr) return;
+        const std::int64_t unixNow = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+        bool summoned = false;
+        for (const ServerEventRef::Reward& r : ref->rewards) {
+            if (r.rewardClass == 1) {
+                // A timed increase for everyone (every server applies it to its own players).
+                missionBonus = {r.rewardId, ref->id, r.expRatio, r.spRatio, unixNow + r.applySeconds};
+                database.Submit([b = missionBonus, name = config.name](Database& db) {
+                    std::string error;
+                    if (!SaveServerEventBonus(db, b, error)) core::LogWarning("{}: the mission's increase: {}", name, error);
+                });
+                TellWorld(proto::ServerEventNews{proto::ServerEventNewsKind::Clear, ref->id, 0, {}, std::uint16_t(r.applySeconds / 60),
+                                                 std::uint16_t(r.expRatio)});
+            } else if (r.rewardClass == 2) {
+                // A skill on the one whose report completed it, on the server where he plays; the news everywhere.
+                const assets::SkillRow* skill = config.skills ? config.skills->Find(r.refId) : nullptr;
+                if (skill == nullptr) continue;
+                const std::uint32_t ms = skill->buffDurationMs > 0 ? std::uint32_t(skill->buffDurationMs) : 3'600'000u;
+                if (const auto who = byName.find(NameKey(p.winnerName)); who != byName.end() && skillUnit) {
+                    if (const auto pl = players.find(who->second); pl != players.end() && pl->second.entity != 0 && pl->second.selected == p.winner) {
+                        SkillCaster caster = CasterOf(pl->second);
+                        skillUnit->AddBuff(caster, *skill, ms, Clock::now());
+                    }
+                }
+                int percent = 100;
+                if (const std::size_t up = skill->codename.find("_UP_"); up != std::string::npos) percent = std::atoi(skill->codename.c_str() + up + 4);
+                TellWorld(proto::ServerEventNews{proto::ServerEventNewsKind::Winner, ref->id, 0, p.winnerName, std::uint16_t(ms / 60000),
+                                                 std::uint16_t(percent)});
+            } else if (r.rewardClass == 3) {
+                // A monster at its place, on the server holding the place (each completion one more).
+                summoned = true;
+                if (!monsters || OwnerOf(r.region) != config.id) continue;
+                for (std::uint32_t k = 0; k < std::max<std::uint32_t>(1, p.times); ++k) {
+                    MonsterNest spec;
+                    spec.refObjId = r.refId;
+                    spec.position = {r.region, r.x, r.y, r.z};
+                    spec.maxCount = 1;
+                    spec.respawn = false;
+                    spec.temporary = true;
+                    spec.aggressive = true;
+                    spec.sight = 300.0f;
+                    spec.radius = 300.0f;
+                    monsters->AddNest(spec);
+                }
+            }
+        }
+        if (summoned) TellWorld(proto::ServerEventNews{proto::ServerEventNewsKind::Recall, ref->id, ref->detectingTarget, {}, 0, 0});
+    }
+    // The running increase's share of a kill's experience and SP (100: none).
+    double MissionExpPercent(bool sp) const {
+        const std::int64_t unixNow = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+        if (missionBonus.ends <= unixNow) return 100.0;
+        return 100.0 + double(sp ? missionBonus.spRatio : missionBonus.expRatio);
+    }
     // A GM's switch: kept in the shard, then every game server told (without the shard's bus, only this one).
     void SwitchWorldEvent(const std::string& name, bool on, const std::string& by) {
-        database.Submit([this, name, on, by, channel = worldEventChannel](Database& db) {
+        const bool fresh = on && name == game::winter::kWorldEvent &&
+                           !std::binary_search(worldEvents.begin(), worldEvents.end(), std::string(game::winter::kWorldEvent));
+        database.Submit([this, name, on, by, fresh, refs = missionRefs, channel = worldEventChannel, missionsTo = missionChannel](Database& db) {
             std::string error;
             if (!SetWorldEvent(db, name, on, by, error)) {
                 core::LogWarning("{}: the world's event {}: {}", config.name, name, error);
                 return;
+            }
+            // The winter event begun: its missions from nothing, their goals from the players online now (the original's
+            // start, a fresh _ServerEvent row each).
+            if (fresh && !refs.empty()) {
+                const int online = OnlinePlayers(db);
+                std::string missionPayload;
+                for (const ServerEventRef& r : refs) {
+                    const ServerEventRow row{r.id, 0, game::winter::MissionGoal(r.conditionType, r.conditionLevel, r.condition, online), 0};
+                    if (!SaveServerEvent(db, row, error)) core::LogWarning("{}: the mission {}: {}", config.name, r.id, error);
+                    missionPayload += std::format("S\t{}\t{}\t{}\t{}\n", row.id, row.progress, row.goal, row.completions);
+                }
+                if (!missionsTo.empty()) Notify(db, missionsTo, missionPayload);
+                else completions->Post([this, missionPayload] { MissionBusMessage(missionPayload); });
             }
             const std::string payload = name + (on ? "\tON" : "\tOFF");
             if (!channel.empty()) Notify(db, channel, payload);
@@ -5490,6 +5746,10 @@ struct GameServer::State : SkillHost, PartyHost, GuildHost, FortressHost, Commun
         });
     }
     void FlagDeed(std::int64_t character, std::string_view name) override { AddDeed(character, std::string(name)); }
+    // The winter exchange's prizes: the quest's exchange report (the snowflakes' mission).
+    void FlagWinterExchanged(std::uint32_t entity, int prizes) override {
+        if (PlayerWorld* p = PlayerByEntity(entity)) ReportMission(game::winter::kExchangeNotification, std::uint32_t(prizes), p->selected, p->name);
+    }
     void FortressDeed(std::int64_t character, std::string_view name) override { AddDeed(character, std::string(name)); }
     void RocDeed(std::uint32_t entity, std::string_view name) override {
         if (PlayerWorld* p = PlayerByEntity(entity)) AddDeed(p->selected, std::string(name));
@@ -10983,6 +11243,8 @@ struct GameServer::State : SkillHost, PartyHost, GuildHost, FortressHost, Commun
         return std::int64_t(ms * std::max(config.weatherSpeed, 0.001));
     }
     std::uint16_t WeatherAt(std::uint16_t region) const {
+        // The winter event's snow over its lands (game/WinterEvent.h; ours): kind 3, its amount.
+        if (winterOn && snowMap.Falling(region)) return std::uint16_t(3 | (game::winter::kSnowAmount << 8));
         const auto climate = regionClimate.find(region);
         if (climate == regionClimate.end()) return 1; // clear where no climate is named
         const auto w = climates.find(climate->second);
@@ -13521,6 +13783,11 @@ bool GameServer::Start(const GameServerConfig& config, std::string& error) {
                 core::LogWarning("{}: the stall network is off: {}", config.name, why);
             }
         }
+        // The winter event's snow by the map's lands (without the game files: its towns alone).
+        {
+            std::string why;
+            state->snowMap.Build(config.files ? assets::LoadRegionCodes(*config.files, why) : std::unordered_map<std::uint16_t, std::string>{});
+        }
         // Monsters with the game's navigation (an instance's nests come later), or nests, or fortresses.
         if (config.characters && (!state->config.monsterNests.empty() || !state->config.fortresses.empty() || config.files != nullptr)) {
             state->monsters = std::make_unique<Monsters>(*state->world, *config.characters, config.skills.get(), state->config.monsterNests, std::random_device{}(),
@@ -13775,6 +14042,24 @@ bool GameServer::Start(const GameServerConfig& config, std::string& error) {
         }
         std::erase_if(state->worldEvents, [](const std::string& name) { return !proto::IsWorldEventName(name); });
         for (const std::string& name : state->worldEvents) core::LogInfo("{}: the world's event {} is on", config.name, name);
+        // The server events' missions (the winter event's): the original's reference, the shard's state, a running increase.
+        if (!LoadServerEventRefs(*db, state->missionRefs, error)) {
+            core::LogInfo("{}: no server events ({})", config.name, error);
+            state->missionRefs.clear();
+            error.clear();
+        }
+        if (std::vector<ServerEventRow> rows; LoadServerEvents(*db, rows, error)) {
+            for (const ServerEventRow& r : rows) state->missions[r.id] = r;
+        }
+        error.clear();
+        if (std::vector<ServerEventBonus> bonus; LoadServerEventBonus(*db, bonus, error)) {
+            for (const ServerEventBonus& b : bonus) {
+                if (b.ends > state->missionBonus.ends) state->missionBonus = b;
+            }
+        }
+        error.clear();
+        if (!state->missionRefs.empty()) core::LogInfo("{}: {} server event missions", config.name, state->missionRefs.size());
+        state->ApplyWorldEvents();
         if (config.shardBus) {
             // The shard's other game servers: their guild changes, who of theirs is online.
             state->busChannel = "sr_guilds_" + config.shardSchema;
@@ -13797,6 +14082,7 @@ bool GameServer::Start(const GameServerConfig& config, std::string& error) {
             state->rocChannel = "sr_roc_" + config.shardSchema;
             state->clockChannel = "sr_clock_" + config.shardSchema;
             state->worldEventChannel = "sr_worldevents_" + config.shardSchema;
+            state->missionChannel = "sr_missions_" + config.shardSchema;
             state->qinChannel = "sr_qin_" + config.shardSchema;
             state->templeChannel = "sr_temples_" + config.shardSchema;
             if (state->stalls) state->stallChannel = "sr_stalls_" + config.shardSchema;
@@ -13816,6 +14102,7 @@ bool GameServer::Start(const GameServerConfig& config, std::string& error) {
                 !state->busListener->Listen(state->adminChannel) || !state->busListener->Listen(state->uniqueChannel) ||
                 !state->busListener->Listen(state->rocChannel) || !state->busListener->Listen(state->templeChannel) ||
                 !state->busListener->Listen(state->clockChannel) || !state->busListener->Listen(state->worldEventChannel) ||
+                !state->busListener->Listen(state->missionChannel) ||
                 !state->busListener->Listen(state->qinChannel)) {
                 error = "database: the shard's bus: LISTEN refused";
                 return false;
@@ -13916,6 +14203,7 @@ void GameServer::Poll(std::chrono::milliseconds wait) {
             if (n.channel == s.rocChannel) s.RocBusMessage(n.payload);
             if (n.channel == s.clockChannel) s.SetGameHour(std::atoi(n.payload.c_str()));
             if (n.channel == s.worldEventChannel) s.WorldEventBusMessage(n.payload);
+            if (n.channel == s.missionChannel) s.MissionBusMessage(n.payload);
             if (n.channel == s.qinChannel) s.QinBusMessage(n.payload);
             if (n.channel == s.templeChannel) s.TempleBusMessage(n.payload);
             if (n.channel == s.fortressChannel && s.fortresses) s.fortresses->BusMessage(n.payload);
@@ -13987,6 +14275,7 @@ void GameServer::Poll(std::chrono::milliseconds wait) {
         s.TickBargain(Clock::now());
         s.TickWeather(Clock::now());
         s.TickWorldEvents();
+        s.TickMissions(Clock::now());
         s.TickClock(Clock::now());
         s.TickPvp(Clock::now());
         s.parties->Tick(Clock::now());

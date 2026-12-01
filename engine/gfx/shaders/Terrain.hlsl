@@ -156,19 +156,23 @@ float4 PSMain(VSOutput input) : SV_Target {
     }
 
     // The effects' lights (V2): over the lit ground.
-    color += color * FrameEffectLight(pc.frame, input.world, normalize(input.normal), input.position.xy) * 1.5;
-    // The Modern weather (0 with the Original's): snow lying on what faces up, as a near-white texel would be lit; wet
+    const float3 effectLight = FrameEffectLight(pc.frame, input.world, normalize(input.normal), input.position.xy) * 1.5;
+    color += color * effectLight;
+    // The Modern weather (0 with the Original's): snow lying on what faces up (laid over the finished ground below); wet
     // ground darker, the sky mirrored at a glancing look and the light's glint on what is flat (no normal maps: the
-    // ground's own normal).
+    // ground's own normal). An event's snow (ours, any look: the winter event's lands) as the same snow, fuller.
     const float4 weather = FrameValue(pc.frame, kFrameWeather);
-    if (weather.x > 0.0 || weather.y > 0.0) {
+    const float eventSnow = FrameGroundSnow(pc.frame, input.world);
+    float snowLying = 0.0, snowPattern = 1.0;
+    if (weather.x > 0.0 || weather.y > 0.0 || eventSnow > 0.0) {
         const float3 n = normalize(input.normal);
         const float flat = saturate(n.y * 2.0 - 1.0);
-        if (weather.y > 0.0) {
-            // At most two thirds, the ground's own pattern kept under it (its brightness carried into the snow).
-            const float lying = weather.y * saturate(n.y * 2.5 - 1.4) * 0.65;
+        const float snow = max(weather.y * 0.65, eventSnow * 0.85);
+        if (snow > 0.0) {
+            // At most two thirds (the event's: 85 %), the ground's own pattern a little in it.
+            snowLying = snow * saturate(n.y * 2.5 - 1.4);
             const float pattern = dot(color, float3(0.299, 0.587, 0.114)) / max(dot(input.lit * 2.0, float3(0.299, 0.587, 0.114)), 1e-3);
-            color = lerp(color, saturate(float3(0.92, 0.94, 0.98) * input.lit * 2.0 * lerp(0.7, 1.1, saturate(pattern * 1.5))), lying);
+            snowPattern = lerp(0.82, 1.0, saturate(pattern * 1.5));
         }
         if (weather.x > 0.0) {
             color *= lerp(1.0, 0.68, weather.x);
@@ -183,8 +187,11 @@ float4 PSMain(VSOutput input) : SV_Target {
         }
     }
     // The sun's shadows (G1): what the lightmap does not already darken, darkened by 45 %.
+    float snowShade = 1.0;
     if (FrameValue(pc.frame, kFrameShadowParams).x > 0.5) {
-        color *= lerp(0.55, 1.0, FrameShadow(pc.frame, input.world, normalize(input.normal), input.viewDepth, input.position.xy, 0.0));
+        const float shadow = FrameShadow(pc.frame, input.world, normalize(input.normal), input.viewDepth, input.position.xy, 0.0);
+        color *= lerp(0.55, 1.0, shadow);
+        snowShade = lerp(0.6, 1.0, shadow);
     }
     color = FrameTerrainFog(pc.frame, color, input.viewDepth);
 
@@ -199,6 +206,13 @@ float4 PSMain(VSOutput input) : SV_Target {
         const float3 baked = FrameValue(pc.frame, kFrameShadowParams).x > 0.5 ? map.SampleLevel(gSamplers[1], at, 4.0).rgb
                                                                                : map.SampleGrad(gSamplers[1], at, atDx, atDy).rgb;
         color *= FrameTerrainFog(pc.frame, saturate(baked + lift.rgb), input.viewDepth);
+        // The snow: half of the baked light's shade (about half lights the open ground).
+        snowShade *= lerp(1.0, saturate(dot(baked, float3(0.299, 0.587, 0.114)) * 2.0), 0.5);
+    }
+    // The snow lying, over the finished ground: lit as the objects' snow is (FrameSnowLight), so the two match.
+    if (snowLying > 0.0) {
+        const float3 snow = FrameSnowLight(pc.frame) * snowPattern * snowShade * (1.0 + effectLight);
+        color = lerp(color, FrameTerrainFog(pc.frame, snow, input.viewDepth), snowLying);
     }
     return float4(color, 1.0);
 }

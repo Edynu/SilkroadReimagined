@@ -45,4 +45,11 @@ private:
     std::unordered_map<std::uint16_t, std::vector<Part>> regions_;
 };
 
+// regioncode.txt (the same folder): each region's area as a zone name key, rows "1 <region> <key> <korean>" (the keys
+// RN_<land>_<place>, textzonename.txt's: the minimap's area name; a field of no name is xxx, left out). Text decoded to
+// UTF-8.
+std::unordered_map<std::uint16_t, std::string> DecodeRegionCodes(std::string_view text);
+// Reads and decodes the game's file (empty, with `error`, when it is missing).
+std::unordered_map<std::uint16_t, std::string> LoadRegionCodes(const FileSystem& files, std::string& error);
+
 } // namespace sr::assets
